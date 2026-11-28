@@ -1486,6 +1486,8 @@ export function BatchPanel({
   const maxBatchStep = doneCount > 0 ? 5 : (pages.length > 0 ? (translated.trim() ? 3 : 2) : 1);
   const failedPages = pages.filter(p => p.state === 'failed');
   const needsTranslation = pages.some(p => !isPlainPage(p));
+  /** نتیجهٔ استخراج قبلی همین چپتر روی دیسک هست (صفحه با متن و کادر ذخیره‌شده). */
+  const existingExtract = pages.length > 0;
 
   function update(index: number, patch: Partial<BatchPage>) {
     setPages(old => old.map((p, i) => (i === index ? {...p, ...patch} : p)));
@@ -1903,6 +1905,15 @@ export function BatchPanel({
 
   async function extractFromFolder() {
     await extractSources(folderFiles.map(f => ({path: f.path, name: f.name})));
+  }
+
+  /** استخراج از پوشهٔ چپتر اگر تصویری دارد، وگرنه از تصویرهای دستی انتخاب‌شده. */
+  function startProcessing() {
+    if (activeChapter?.sourcePath && folderFiles.length > 0) {
+      void extractFromFolder();
+    } else {
+      void extract();
+    }
   }
 
   /** فقط فایل‌هایی که خوانده نشدند (مثلاً حافظهٔ کم) دوباره خوانده و سر جای خودشان در فصل گذاشته می‌شوند. */
@@ -3428,33 +3439,56 @@ export function BatchPanel({
                   {saveStatus === 'saved' && (
                     <span style={{fontSize: '0.78rem', color: '#34d399'}}>ذخیره شد ✓</span>
                   )}
-                  <button
-                    type="button"
-                    className="batch-btn-compact ghost"
-                    onClick={() => void handleExplicitSave()}
-                    disabled={Boolean(busy)}
-                    title="ذخیره صریح وضعیت چپتر، متن‌ها و کادرها روی دیسک"
-                  >
-                    💾 ذخیره کار
-                  </button>
+                  {!existingExtract && (
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
+                      onClick={() => void handleExplicitSave()}
+                      disabled={Boolean(busy)}
+                      title="ذخیره صریح وضعیت چپتر، متن‌ها و کادرها روی دیسک"
+                    >
+                      💾 ذخیره کار
+                    </button>
+                  )}
                   {!busy && (
                     <button
                       type="button"
                       className="batch-btn-compact primary"
                       onClick={() => {
-                        if (activeChapter?.sourcePath && folderFiles.length > 0) {
-                          void extractFromFolder();
-                        } else {
-                          void extract();
-                        }
+                        if (existingExtract && !confirm(
+                          `آغاز پردازش مجدد؟ نتیجهٔ تازه جای نتیجهٔ قبلی (${pages.length} صفحه) را در همین چپتر می‌گیرد و ترجمهٔ فعلی پاک می‌شود.`
+                        )) return;
+                        startProcessing();
                       }}
                       disabled={(!activeChapter?.sourcePath || folderFiles.length === 0) && files.length === 0}
+                      title={existingExtract
+                        ? 'استخراج دوبارهٔ تصویرها؛ خروجی نو جای خروجی قبلی همین چپتر را می‌گیرد'
+                        : 'شروع استخراج متن تصویرها'}
                     >
-                      🚀 آغاز پردازش
+                      {existingExtract ? '🔁 آغاز پردازش مجدد' : '🚀 آغاز پردازش'}
                     </button>
                   )}
                 </div>
               </div>
+
+              {/* نتیجهٔ استخراج قبلی هست: از همان ادامه بده یا پردازش مجدد بگیر */}
+              {existingExtract && !busy && (
+                <div
+                  role="status"
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap',
+                    padding: '10px 12px', marginBottom: '12px', borderRadius: '8px',
+                    background: 'rgba(0, 255, 204, 0.07)', border: '1px solid rgba(0, 255, 204, 0.28)',
+                    fontSize: '0.84rem', color: '#bfeee0', lineHeight: 1.7,
+                  }}
+                >
+                  <span>
+                    ✅ استخراج متن این چپتر قبلاً انجام شده است ({pages.length} صفحه).
+                    برای ادامه از همین نتیجه، «مرحلهٔ بعد: ترجمهٔ فارسی» را بزنید؛
+                    برای ساختن نتیجهٔ تازه، «آغاز پردازش مجدد» را بزنید تا خروجی نو جای خروجی قبلی در همین چپتر بنشیند.
+                  </span>
+                </div>
+              )}
 
               {/* نوار پیشرفت در صورت فعال بودن استخراج */}
               {busy === 'extract' && (
@@ -3573,18 +3607,6 @@ export function BatchPanel({
                 </>
               )}
 
-              {/* نوار ناوبری پایین مرحله ۴: دکمه بازگشت سمت راست پایین */}
-              <div className="batch-wizard-nav-row" style={{marginTop: '20px', display: 'flex', justifyContent: 'flex-start', alignItems: 'center'}}>
-                <button
-                  type="button"
-                  className="batch-btn-compact ghost"
-                  onClick={() => setPrepStep(3)}
-                  disabled={busy !== null}
-                >
-                  → بازگشت به مرحله ۳
-                </button>
-              </div>
-
               {files.length > 0 && !busy && (
                 <div className="wizard-nav start">
                   <span className="fonts-note">{files.length} تصویر انتخاب شد.</span>
@@ -3636,13 +3658,27 @@ export function BatchPanel({
                 </div>
               )}
 
-              {pages.length > 0 && (
-                <div className="wizard-nav">
-                  <button type="button" className="ocr" onClick={() => setBatchStep(2)}>
+              {/* نوار ناوبری پایین مرحله ۴: بازگشت سمت راست، مرحلهٔ بعد سمت چپ */}
+              <div className="batch-wizard-nav-row" style={{marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px'}}>
+                <button
+                  type="button"
+                  className="batch-btn-compact ghost"
+                  onClick={() => setPrepStep(3)}
+                  disabled={busy !== null}
+                >
+                  → بازگشت به مرحله ۳
+                </button>
+                {pages.length > 0 && (
+                  <button
+                    type="button"
+                    className="batch-btn-compact primary"
+                    onClick={() => setBatchStep(2)}
+                    disabled={busy !== null}
+                  >
                     مرحلهٔ بعد: ترجمهٔ فارسی ←
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </>
           )}
 
