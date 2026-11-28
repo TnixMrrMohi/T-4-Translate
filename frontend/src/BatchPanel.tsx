@@ -3471,25 +3471,6 @@ export function BatchPanel({
                 </div>
               </div>
 
-              {/* نتیجهٔ استخراج قبلی هست: از همان ادامه بده یا پردازش مجدد بگیر */}
-              {existingExtract && !busy && (
-                <div
-                  role="status"
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap',
-                    padding: '10px 12px', marginBottom: '12px', borderRadius: '8px',
-                    background: 'rgba(0, 255, 204, 0.07)', border: '1px solid rgba(0, 255, 204, 0.28)',
-                    fontSize: '0.84rem', color: '#bfeee0', lineHeight: 1.7,
-                  }}
-                >
-                  <span>
-                    ✅ استخراج متن این چپتر قبلاً انجام شده است ({pages.length} صفحه).
-                    برای ادامه از همین نتیجه، «مرحلهٔ بعد: ترجمهٔ فارسی» را بزنید؛
-                    برای ساختن نتیجهٔ تازه، «آغاز پردازش مجدد» را بزنید تا خروجی نو جای خروجی قبلی در همین چپتر بنشیند.
-                  </span>
-                </div>
-              )}
-
               {/* نوار پیشرفت در صورت فعال بودن استخراج */}
               {busy === 'extract' && (
                 <BatchProgressBar
