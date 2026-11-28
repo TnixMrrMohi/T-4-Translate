@@ -16,6 +16,16 @@ VENV="$BACKEND/.venv"
 VENV_PY="$VENV/bin/python"
 BACKEND_PORT="${BACKEND_PORT:-8000}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+# ویندوز (Git Bash): اگر T4_DATA_DIR ست نشده باشد، همان مسیر دادهٔ نسخهٔ بسته‌بندی‌شده
+# (desktop/launcher.py) انتخاب می‌شود تا پروژه‌های ساخته‌شده در اپ در اجرای محلی هم دیده شوند.
+if [ -z "${T4_DATA_DIR:-}" ] && [ -n "${LOCALAPPDATA:-}" ]; then
+  T4_DATA_DIR="$LOCALAPPDATA/T4Translate"
+fi
+if [ -n "${T4_DATA_DIR:-}" ]; then
+  export T4_DATA_DIR
+  mkdir -p "$T4_DATA_DIR"
+fi
+
 INSTALL_OCR=0
 
 for arg in "$@"; do

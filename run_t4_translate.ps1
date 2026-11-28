@@ -30,6 +30,16 @@ $frontend = Join-Path $root 'frontend'
 $venv     = Join-Path $backend '.venv'
 $venvPy   = Join-Path $venv 'Scripts\python.exe'
 
+# اگر T4_DATA_DIR ست نشده باشد، همان مسیر دادهٔ نسخهٔ بسته‌بندی‌شده (desktop/launcher.py)
+# انتخاب می‌شود تا پروژه‌های ساخته‌شده در اپ در اجرای محلی هم در لیست دیده شوند.
+if (-not $env:T4_DATA_DIR) {
+    $dataRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:USERPROFILE }
+    $env:T4_DATA_DIR = Join-Path $dataRoot 'T4Translate'
+}
+if (-not (Test-Path -LiteralPath $env:T4_DATA_DIR)) {
+    New-Item -ItemType Directory -Path $env:T4_DATA_DIR -Force | Out-Null
+}
+
 function Write-Step($message) { Write-Host "==> $message" -ForegroundColor Cyan }
 function Write-Warn($message) { Write-Host "هشدار: $message" -ForegroundColor Yellow }
 function Fail($message) {
@@ -200,7 +210,7 @@ try {
     Write-Host "پروژه بالا آمد:" -ForegroundColor Green
     Write-Host "  رابط کاربری : $url"
     Write-Host "  بک‌اند      : http://127.0.0.1:$BackendPort/healthz"
-    Write-Host "  داده‌ها      : $env:USERPROFILE\.t4-translate (قابل تغییر با T4_DATA_DIR)"
+    Write-Host "  داده‌ها      : $env:T4_DATA_DIR (قابل تغییر با T4_DATA_DIR)"
     Write-Host ""
     Write-Host "برای خاموش کردن هر دو سرویس، Enter بزنید..." -ForegroundColor Yellow
     [void](Read-Host)
