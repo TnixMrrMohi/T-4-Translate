@@ -683,3 +683,43 @@ def test_connected_multi_lobed_bubble_is_partitioned():
 
 
 
+
+
+def test_watermark_line_is_split_from_dialogue_block():
+    """واترمارکی که به دیالوگ چسبیده است نباید دیالوگ را تبلیغاتی کند: دیالوگ خودش می‌ماند و واترمارک بلوک جدا می‌گیرد.
+
+    در صفحهٔ واقعی، OCR متن بالن و آدرس سایت را در یک ناحیه می‌دهد و تا پیش از این تغییر کل بلوک با مونب جایگزین می‌شد.
+    """
+    lines = [
+        {"text": "WERE COMPLETELY", "confidence": 0.97,
+         "quad": [[88, 347], [866, 350], [866, 453], [88, 450]]},
+        {"text": "WIPED OUT.", "confidence": 0.95,
+         "quad": [[207, 467], [652, 488], [646, 619], [201, 598]]},
+        {"text": "YOU CAN READ THE CHAPTER ON:", "confidence": 0.92,
+         "quad": [[79, 829], [249, 830], [249, 843.5], [79, 843.5]]},
+        {"text": "EN-THUNDERSCANS.COM", "confidence": 0.99,
+         "quad": [[76, 844.5], [249, 844.5], [249, 860], [76, 860]]},
+    ]
+    document = {"bubbles": [{"kind": "outside", "lines": [1, 2, 3, 4], "bbox": []}]}
+
+    blocks = bubbles.blocks(document, lines)
+
+    assert [block["kind"] for block in blocks] == ["outside", "promo"]
+    dialogue, promo = blocks
+    # دیالوگ تنها دو خط اول را می‌گیرد و کادرش بالای واترمارک بسته می‌شود.
+    assert dialogue["lines"] == [1, 2]
+    assert dialogue["text"] == "WERE COMPLETELY WIPED OUT."
+    assert dialogue["bbox"] == [88, 347, 866, 619]
+    # سرنامهٔ واترمارک همراه آدرس در همان بلوک مبتلی می‌ماند.
+    assert promo["lines"] == [3, 4]
+    assert promo["text"] == "YOU CAN READ THE CHAPTER ON: EN-THUNDERSCANS.COM"
+    assert promo["bbox"] == [76, 829, 249, 860]
+
+
+def test_bare_domain_word_in_dialogue_is_not_promotional():
+    """کلمهٔ تنهایی مانند TOP در دیالوگ تبلیغ نیست؛ اما پسوند چسبیده به نام (بدون نقطه) همچنان گرفته می‌شود.
+    """
+    assert not bubbles.is_promotional("EVEN THOUGH I FOUGHT WITH EVERYTHING I HAD TO REACH THE TOP HUNDRED...")
+    assert not bubbles.is_promotional("I live here with my sister")
+    assert bubbles.is_promotional("vortexscancom")
+    assert bubbles.is_promotional("EN-THUNDERSCANS.COM")

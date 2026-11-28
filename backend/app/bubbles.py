@@ -146,8 +146,9 @@ PROMO_PATTERNS = (
     r"https?://", r"www\.",
     # دامنه‌ها و آدرس‌های اینترنتی (با پسوندهای رایج و غلط‌های املایی OCR و فاصله‌های احتمالی دور نقطه)
     r"\b[a-z0-9_-]+(?:\s*\.\s*[a-z0-9_-]+)*\s*\.\s*(com|net|org|ofg|orn|orq|0rg|c0m|con|corn|ir|me|xyz|tv|co|io|info|site|online|link|top|vip|cc|to|is|in|club|gg|live|shop|app|dev|ru|us)\b",
-    # هر متنی که دارای .com یا پسوندهای وب باشد (مثل vortexscans.com یا watermark.vortexscan.com)
-    r"(?:\.|\b)(com|net|org|ofg|orn|orq|0rg|c0m|con|corn|xyz|site|online|top|vip|cc|club|gg|live|shop|app)\b",
+    # پسوند وبِ چسبیده به نام، وقتی OCR نقطه را از دست داده (مثل vortexscancom).
+    # پسوند تنها (مثلاً «TOP» در دیالوگ) تبلیغ شمرده نمی‌شود.
+    r"\b[a-z0-9_-]{3,}(com|net|org|ofg|orn|orq|0rg|c0m|xyz|site|online|top|vip|cc|club|gg|live|shop|app)\b",
     r"\bt\.me/", r"\bdiscord\.gg/", r"@[a-z0-9_]{4,}\b",
     r"\bwater\s*marks?\b", r"واترمارک",
     r"instagram", r"telegram", r"facebook", r"twitter", r"patreon", r"ko-?fi",
@@ -1179,6 +1180,48 @@ def blocks(document: dict, lines: list) -> list[dict]:
             by_number[index] = line
     result: list[dict] = []
     seen: set[int] = set()
+
+    def emit(numbers: list[int], kind: str, bbox: list, fill: float = 1.0) -> None:
+        """ناحیهٔ پیداشده را به بلوک ترجمه تبدیل می‌کند و خطوط تبلیغاتی را جدا می‌گذارد.
+
+        متن و واترمارک گاهی آن‌قدر نزدیک‌اند که OCR هر دو را در یک ناحیه می‌آورد؛
+        اگر یک خط تبلیغاتی داخل بلوک دیالوگ بیفتد، کل بلوک «تبلیغاتی» شمرده می‌شد
+        و دیالوگ ترجمه نمی‌شد. پس خطوط تبلیغاتی بلوک مستقل خودشان را می‌گیرند.
+        """
+        story: list[int] = []
+        promo: list[int] = []
+        for number in numbers:
+            target = promo if is_promotional(by_number[number].get("text", "")) else story
+            target.append(number)
+        # خطوط دیالوگِ چسبیده به خط تبلیغاتی (فاصلهٔ عمودی نزدیک صفر و هم‌عرض) ادامهٔ
+        # همان نوشتهٔ واترمارک‌اند؛ مثل «YOU CAN READ THE CHAPTER ON:» بالای آدرس سایت.
+        promo_boxes = {number: _line_box(by_number[number]) for number in promo}
+        absorbed = True
+        while absorbed and story:
+            absorbed = False
+            for number in list(story):
+                box = _line_box(by_number[number])
+                if box is None:
+                    continue
+                for promo_box in promo_boxes.values():
+                    if promo_box is None:
+                        continue
+                    gap = max(box[0] - promo_box[1], promo_box[0] - box[1])
+                    overlap = min(box[3], promo_box[3]) - max(box[2], promo_box[2])
+                    narrower = max(1.0, min(box[3] - box[2], promo_box[3] - promo_box[2]))
+                    if gap <= 3 and overlap / narrower >= 0.6:
+                        story.remove(number)
+                        promo.append(number)
+                        promo_boxes[number] = box
+                        absorbed = True
+                        break
+                if absorbed:
+                    break
+        if story:
+            result.append(_block(story, by_number, kind, bbox, fill))
+        if promo:
+            result.append(_block(promo, by_number, "promo", []))
+
     for bubble in (document or {}).get("bubbles", []):
         numbers = [number for number in bubble.get("lines", []) if number in by_number]
         numbers = [number for number in numbers if number not in seen]
@@ -1188,7 +1231,7 @@ def blocks(document: dict, lines: list) -> list[dict]:
         if bubble.get("kind") == "outside":
             for cluster in _cluster(numbers, by_number):
                 for group in _partition_sfx_groups(cluster, by_number):
-                    result.append(_block(group, by_number, "outside", []))
+                    emit(group, "outside", [])
         else:
             features = bubble.get("features") or {}
             for sfx_group in _partition_sfx_groups(numbers, by_number):
@@ -1196,10 +1239,10 @@ def blocks(document: dict, lines: list) -> list[dict]:
                 is_multi = len(subgroups) > 1
                 for group in subgroups:
                     group_bbox = [] if is_multi else (bubble.get("bbox") or [])
-                    result.append(_block(group, by_number, bubble.get("kind", "unknown"),
-                                         group_bbox, float(features.get("solidity") or 1.0)))
+                    emit(group, bubble.get("kind", "unknown"), group_bbox,
+                         float(features.get("solidity") or 1.0))
     for number in sorted(set(by_number) - seen):
-        result.append(_block([number], by_number, "unknown", []))
+        emit([number], "unknown", [])
 
     def order(item: dict):
         box = item["bbox"]
