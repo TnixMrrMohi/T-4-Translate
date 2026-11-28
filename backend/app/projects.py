@@ -390,14 +390,51 @@ class ProjectManager:
         elif source_mode == "folder":
             resolved_source_path = str(en_root)
 
-        # Initial empty manifest
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        # هر پروژه با یک چپتر پیش‌فرض شروع می‌شود تا جادوگر همیشه چپتر فعال داشته باشد
+        ch_id = "chap_01"
+        project_settings = settings or {
+            "promoAction": "replace",
+            "filterSlanted": True,
+            "quality": 90,
+        }
+        default_chapter = {
+            "id": ch_id,
+            "projectId": project_id,
+            "chapterNumber": 1,
+            "name": "چپتر ۱",
+            "createdAt": now_iso,
+            "updatedAt": now_iso,
+            "step": 1,
+            "sourceMode": source_mode,
+            "sourcePath": resolved_source_path,
+            "pages": [],
+            "outFiles": [],
+            "translated": "",
+            "settings": project_settings,
+        }
+        default_chapter_summary = {
+            "id": ch_id,
+            "chapterNumber": 1,
+            "name": "چپتر ۱",
+            "createdAt": now_iso,
+            "updatedAt": now_iso,
+            "step": 1,
+            "totalPages": 0,
+            "donePages": 0,
+            "sourceMode": source_mode,
+            "sourcePath": resolved_source_path,
+        }
+
+        # Initial manifest
         manifest = {
             "id": project_id,
             "name": clean_name,
             "createdAt": now_iso,
             "updatedAt": now_iso,
-            "activeChapterId": None,
-            "chapters": [],
+            "activeChapterId": ch_id,
+            "chapters": [default_chapter_summary],
             "step": 1,
             "sourceMode": source_mode,
             "sourcePath": resolved_source_path,
@@ -407,15 +444,13 @@ class ProjectManager:
             "pages": [],
             "outFiles": [],
             "translated": "",
-            "chapterName": "",
-            "chapterNumber": 0,
-            "settings": settings or {
-                "promoAction": "replace",
-                "filterSlanted": True,
-                "quality": 90,
-            },
+            "chapterName": "چپتر ۱",
+            "chapterNumber": 1,
+            "settings": project_settings,
         }
-        self._atomic_write_json(self._get_manifest_path(project_id), manifest)
+        # مانیفست باید داخل خود پوشهٔ manhwa/<name>/.t4 نوشته شود تا پروژه در همان درخت پیدا شود
+        self._atomic_write_json(dot_t4 / "project.json", manifest)
+        self._atomic_write_json(chapters_dir / f"{ch_id}.json", default_chapter)
 
         # Sync disk chapters if any exist in the folder already
         self.sync_project_folders(project_id, clean_name)

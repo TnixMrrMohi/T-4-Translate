@@ -15,6 +15,9 @@ google_drive/
 # Temp build artifacts
 /tmp/
 
+# One-off local data migration scripts (hardcoded local paths, not part of the app)
+backend/migrate_to_t4.py
+
 # Windows build outputs
 T4Translate-*-windows-x64.zip
 backend-tests.log

@@ -31,8 +31,8 @@ def test_project_manager_crud(temp_data_dir):
     assert proj["pages"] == []
     project_id = proj["id"]
     
-    # Verify file created on disk
-    proj_dir = temp_data_dir / "projects" / project_id
+    # Verify file created on disk (inside the project's own manhwa/<name>/.t4 folder)
+    proj_dir = temp_data_dir / "manhwa" / "Test Manga Chapter 1" / ".t4"
     assert (proj_dir / "project.json").exists()
     
     # 3. Get project
