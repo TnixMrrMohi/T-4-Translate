@@ -1010,7 +1010,9 @@ export function BatchPanel({
         setPages(ch.pages || []);
         setTranslated(ch.translated || '');
         setOutFiles(ch.outFiles || []);
-        setBatchStep(ch.step || 1);
+        // انتخاب چپتر همیشه از مرحلهٔ ۴ (انتخاب تصویر و شروع) آغاز می‌شود؛ مرحلهٔ ذخیره‌شدهٔ
+        // چپتر پرش نمی‌کند تا کاربر خودش مرحله‌ها را یکی‌یکی طی کند.
+        setBatchStep(1);
         setChapterVersion(Date.now());
         if (ch.sourcePath) {
           fetch('/api/projects/scan-folder', {
