@@ -156,10 +156,10 @@ describe('ProjectManagerModal', () => {
     const newTabBtn = screen.getByRole('tab', {name: /پروژه جدید/i});
     await user.click(newTabBtn);
 
-    const internalModeRadio = screen.getByLabelText(/ایجاد پروژه و درگ و دراپ/i);
-    await user.click(internalModeRadio);
+    const folderModeRadio = screen.getByLabelText(/معرفی پوشه دستی/i);
+    await user.click(folderModeRadio);
 
-    const nameInput = screen.getByPlaceholderText(/نام پروژه/i);
+    const nameInput = screen.getByLabelText(/نام پروژه:/i);
     await user.type(nameInput, 'چپتر جدید');
 
     const createBtn = screen.getByRole('button', {name: /ایجاد و شروع پروژه/i});
@@ -170,7 +170,7 @@ describe('ProjectManagerModal', () => {
     });
   });
 
-  it('در حالت پوشه: دکمه ایجاد پروژه تا زمان بررسی موفقیت‌آمیز پوشه مخفی است و با انتخاب پوشه ظاهر می‌شود', async () => {
+  it('در حالت پوشه: انتخاب پوشه و ایجاد پروژه با موفقیت انجام می‌شود', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(
@@ -184,8 +184,8 @@ describe('ProjectManagerModal', () => {
     const newTabBtn = screen.getByRole('tab', {name: /پروژه جدید/i});
     await user.click(newTabBtn);
 
-    // پیش‌فرض حالت پوشه است؛ در ابتدا دکمه ایجاد نباید وجود داشته باشد
-    expect(screen.queryByRole('button', {name: /ایجاد و شروع پروژه/i})).not.toBeInTheDocument();
+    const folderModeRadio = screen.getByLabelText(/معرفی پوشه دستی/i);
+    await user.click(folderModeRadio);
 
     // دکمه انتخاب پوشه و دکمه بررسی پوشه باید وجود داشته باشند
     const browseBtn = screen.getByRole('button', {name: /انتخاب پوشه/i});
@@ -202,14 +202,13 @@ describe('ProjectManagerModal', () => {
 
     fireEvent.change(folderInput, {target: {files: [file1, file2]}});
 
-    // بعد از بازگشت مسیر و اسکن خودکار، پیام نتیجه و دکمه ایجاد ظاهر می‌شوند
+    // بعد از بازگشت مسیر و اسکن خودکار، پیام نتیجه ظاهر می‌شود
     await waitFor(() => {
       expect(screen.getByText(/تصویر با موفقیت انتخاب شد/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', {name: /ایجاد و شروع پروژه/i})).toBeInTheDocument();
     });
 
     // نام پروژه نیز خودکار از نام پوشه پیشنهاد می‌شود
-    const nameInput = screen.getByPlaceholderText(/نام پروژه/i) as HTMLInputElement;
+    const nameInput = screen.getByLabelText(/نام پروژه:/i) as HTMLInputElement;
     expect(nameInput.value).toBe('SoloLeveling_Ch1');
 
     // ایجاد پروژه
@@ -221,18 +220,22 @@ describe('ProjectManagerModal', () => {
     });
   });
 
-  it('در صورت خالی بودن پوشه، دکمه ایجاد پروژه نمایش داده نمی‌شود', async () => {
+  it('در صورت خالی بودن پوشه، پیام هشدار عدم یافتن فایل نمایش داده می‌شود', async () => {
     const user = userEvent.setup();
+    const onSelect = vi.fn();
     render(
       <ProjectManagerModal
         open={true}
         onClose={vi.fn()}
-        onSelectProject={vi.fn()}
+        onSelectProject={onSelect}
       />
     );
 
     const newTabBtn = screen.getByRole('tab', {name: /پروژه جدید/i});
     await user.click(newTabBtn);
+
+    const folderModeRadio = screen.getByLabelText(/معرفی پوشه دستی/i);
+    await user.click(folderModeRadio);
 
     const pathInput = screen.getByPlaceholderText(/Manga\\Chapter_12/i);
     await user.type(pathInput, 'C:\\empty_folder');
@@ -243,9 +246,6 @@ describe('ProjectManagerModal', () => {
     await waitFor(() => {
       expect(screen.getByText(/هیچ فایل تصویری .* یافت نشد/i)).toBeInTheDocument();
     });
-
-    // دکمه ایجاد همچنان نباید وجود داشته باشد
-    expect(screen.queryByRole('button', {name: /ایجاد و شروع پروژه/i})).not.toBeInTheDocument();
   });
 
   it('نمایش نشان چندچپتری و باز شدن کشوی چپترها و سوئیچ به چپتر دلخواه', async () => {

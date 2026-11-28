@@ -174,10 +174,11 @@ export function ChapterCreateModal({
               <input
                 id="chapter-num-input"
                 type="number"
-                min={1}
+                min={0}
                 value={chapterNumber}
                 onChange={e => {
-                  const num = parseInt(e.target.value, 10) || 1;
+                  const val = parseInt(e.target.value, 10);
+                  const num = isNaN(val) ? 0 : Math.max(0, val);
                   setChapterNumber(num);
                   if (chapterName.startsWith('چپتر ')) {
                     setChapterName(`چپتر ${num}`);

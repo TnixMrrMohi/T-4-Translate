@@ -261,6 +261,17 @@ export const BATCH_STEPS = [
   {id: 5, title: 'مقایسه'},
 ];
 
+export const ALL_PROJECT_STEPS = [
+  {stepNum: 1, title: 'انتخاب پروژه', prepStep: 1},
+  {stepNum: 2, title: 'افزودن یا دانلود چپتر', prepStep: 2},
+  {stepNum: 3, title: 'انتخاب چپتر', prepStep: 3},
+  {stepNum: 4, title: 'انتخاب تصویر و شروع', prepStep: 4, batchStep: 1},
+  {stepNum: 5, title: 'ترجمهٔ فارسی', prepStep: 4, batchStep: 2},
+  {stepNum: 6, title: 'پاک‌سازی', prepStep: 4, batchStep: 3},
+  {stepNum: 7, title: 'درج ترجمه', prepStep: 4, batchStep: 4},
+  {stepNum: 8, title: 'مقایسه و خروجی', prepStep: 4, batchStep: 5},
+];
+
 function BatchProgressBar({
   progress,
   detail,
@@ -830,6 +841,14 @@ export function BatchPanel({
   const [failedFiles, setFailedFiles] = useState<FailedFile[]>([]);
   const [busy, setBusy] = useState<null | 'extract' | 'apply' | 'export'>(null);
   const [message, setMessage] = useState('');
+  const [toast, setToast] = useState<string>('');
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = (text: string) => {
+    setToast(text);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 3000);
+  };
   const [progress, setProgress] = useState('');
   const cancel = useRef(false);
   const currentRunningJobId = useRef<string | null>(null);
@@ -884,16 +903,104 @@ export function BatchPanel({
     name: string;
     sourceMode?: string;
     sourcePath?: string;
+    storagePath?: string;
+    enPath?: string;
+    faPath?: string;
   } | null>(null);
-  const [chapters, setChapters] = useState<Array<{id: string; name: string; chapterNumber: number}>>([]);
+  const [chapters, setChapters] = useState<Array<{
+    id: string;
+    name: string;
+    chapterNumber: number;
+    sourcePath?: string;
+    totalPages?: number;
+    donePages?: number;
+    enCount?: number;
+    faCount?: number;
+    step?: number;
+  }>>([]);
   const [activeChapterId, setActiveChapterId] = useState<string>('');
+  const activeChapter = chapters.find(c => c.id === activeChapterId) || null;
   const [chapterCreateOpen, setChapterCreateOpen] = useState(false);
   const [folderFiles, setFolderFiles] = useState<Array<{name: string; path: string; size: number; extension: string}>>([]);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | ''>('');
+  const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const saveTimeoutRef = useRef<number | null>(null);
 
+  const handleExplicitSave = async () => {
+    if (!activeProjectId) return;
+    setSaveStatus('saving');
+    try {
+      await fetch(`/api/projects/${activeProjectId}/save-state`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          step: batchStep,
+          pages,
+          translated,
+          outFiles,
+          settings: {
+            promoAction,
+            filterSlanted,
+            quality: WEBP_QUALITY,
+          },
+        }),
+      });
+      setSaveStatus('saved');
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('fa-IR', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+      setLastSavedTime(timeStr);
+      showToast(`وضعیت پروژه با موفقیت ذخیره شد ✓ (ساعت ${timeStr})`);
+      window.setTimeout(() => setSaveStatus(''), 3000);
+    } catch {
+      setSaveStatus('');
+      showToast('خطا در ذخیره وضعیت پروژه');
+    }
+  };
+
+  // مرحله‌های بالای پردازش دسته‌ای: ۱. انتخاب پروژه | ۲. دریافت و پوشه‌بندی چپترها | ۳. انتخاب چپتر کاری | ۴. پردازش تصاویر
+  const [prepStep, setPrepStep] = useState<1 | 2 | 3 | 4>(1);
+  const [projectList, setProjectList] = useState<Array<{id: string; name: string; totalChapters?: number; sourcePath?: string; storagePath?: string; enPath?: string; faPath?: string}>>([]);
+  const [projectListLoading, setProjectListLoading] = useState(false);
+  const [infoModalProject, setInfoModalProject] = useState<{id: string; name: string; totalChapters?: number; sourcePath?: string; storagePath?: string; enPath?: string; faPath?: string} | null>(null);
+
+  // فیلدهای ایجاد یا دانلود چپتر در مرحلهٔ ۲
+  const [wizardNewProjectName, setWizardNewProjectName] = useState('');
+  const [wizardCrawlerUrl, setWizardCrawlerUrl] = useState('');
+  const [wizardCrawlerMode, setWizardCrawlerMode] = useState<'missing' | 'all' | 'range'>('missing');
+  const [wizardRangeFrom, setWizardRangeFrom] = useState(1);
+  const [wizardRangeTo, setWizardRangeTo] = useState(1);
+  const [wizardBusy, setWizardBusy] = useState(false);
+  const [wizardStatus, setWizardStatus] = useState('');
+  const [wizardTab, setWizardTab] = useState<'crawler' | 'manual'>('crawler');
+
+  const fetchProjectList = async () => {
+    setProjectListLoading(true);
+    try {
+      const res = await fetch('/api/projects');
+      if (res.ok) {
+        const data = await res.json();
+        setProjectList(Array.isArray(data) ? data : []);
+      }
+    } catch {}
+    finally {
+      setProjectListLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (visible && (!activeProjectId || prepStep === 1)) {
+      fetchProjectList();
+    }
+  }, [visible, activeProjectId, prepStep]);
+
+  useEffect(() => {
+    if (activeProjectId === '') {
+      setPrepStep(1);
+    }
+  }, [activeProjectId]);
+
   const handleSwitchChapter = async (targetChapterId: string) => {
-    if (!activeProjectId || targetChapterId === activeChapterId) return;
+    if (!activeProjectId) return;
     setActiveChapterId(targetChapterId);
     try {
       await fetch(`/api/projects/${activeProjectId}/chapters/${targetChapterId}/activate`, {method: 'POST'});
@@ -905,6 +1012,20 @@ export function BatchPanel({
         setOutFiles(ch.outFiles || []);
         setBatchStep(ch.step || 1);
         setChapterVersion(Date.now());
+        if (ch.sourcePath) {
+          fetch('/api/projects/scan-folder', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({path: ch.sourcePath}),
+          })
+            .then(r => (r.ok ? r.json() : null))
+            .then(data => {
+              if (data && Array.isArray(data.files)) {
+                setFolderFiles(data.files);
+              }
+            })
+            .catch(() => {});
+        }
       }
     } catch (e) {
       console.error('Failed to switch chapter:', e);
@@ -915,6 +1036,7 @@ export function BatchPanel({
   const [showAllFiles, setShowAllFiles] = useState(false);
   const [showAllCleanPages, setShowAllCleanPages] = useState(false);
   const [showAllCleanList, setShowAllCleanList] = useState(false);
+  const [showAllStage2Chapters, setShowAllStage2Chapters] = useState(false);
   const [syncScroll, setSyncScroll] = useState(true);
   const imageScrollRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -946,6 +1068,9 @@ export function BatchPanel({
           name: proj.name,
           sourceMode: proj.sourceMode,
           sourcePath: proj.sourcePath,
+          storagePath: proj.storagePath,
+          enPath: proj.enPath,
+          faPath: proj.faPath,
         });
         if (Array.isArray(proj.chapters) && proj.chapters.length > 0) {
           setChapters(proj.chapters);
@@ -1254,10 +1379,31 @@ export function BatchPanel({
     }
   }, [pages, translated, outFiles, promoAction, filterSlanted]);
 
-  const doReset = () => {
+  const doReset = async () => {
     if (busy !== null) return;
+    // قبل از ریست، اگر در پروژه فعالی بودیم، اطلاعات و تنظیمات را یک‌بار در دیسک ذخیره می‌کنیم
+    if (activeProjectId) {
+      try {
+        await fetch(`/api/projects/${activeProjectId}/save-state`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            step: batchStep,
+            pages,
+            translated,
+            outFiles,
+            settings: {
+              promoAction,
+              filterSlanted,
+              quality: WEBP_QUALITY,
+            },
+          }),
+        });
+      } catch {}
+    }
     cancel.current = true;
     setBatchStep(1);
+    setPrepStep(1);
     setFiles([]);
     setPages([]);
     setOutFiles([]);
@@ -1269,13 +1415,7 @@ export function BatchPanel({
     if (picker.current) {
       picker.current.value = '';
     }
-    setMessage('پردازش دسته‌ای ریست شد. تصویرهای جدید را انتخاب کنید.');
-    try {
-      localStorage.removeItem(STORE_KEY);
-      void fetch('/api/jobs?mode=batch', {method: 'DELETE'}).catch(() => undefined);
-    } catch {
-      // ignore
-    }
+    showToast('اطلاعات ذخیره شد و به مرحله ۱ بازگشتید ✓');
     onReset?.();
   };
 
@@ -1299,6 +1439,7 @@ export function BatchPanel({
       /^image\/(png|jpe?g|webp)$/.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name)
     );
     if (!incoming.length) {
+      showToast('فقط تصویر PNG، JPG یا WebP پذیرفته می‌شود.');
       setMessage('فقط تصویر PNG، JPG یا WebP پذیرفته می‌شود.');
       return;
     }
@@ -1310,6 +1451,7 @@ export function BatchPanel({
       const merged = [...old, ...incoming.filter(file => !seen.has(`${file.name}|${file.size}`))];
       return merged.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
     });
+    setPrepStep(4);
     setPages([]);
   }
 
@@ -1720,7 +1862,12 @@ export function BatchPanel({
       setCancelPending(false);
       setProgress('');
       setBatchProgress({fraction: 0, label: '', detail: ''});
+      setPages([]);
+      setOutFiles([]);
+      setTranslated('');
       setMessage('عملیات استخراج متن متوقف شد.');
+      showToast('پردازش لغو شد و خروجی‌های موقت پاکسازی شدند.');
+      void fetch('/api/jobs?mode=batch', {method: 'DELETE'}).catch(() => undefined);
       return;
     }
     setBatchProgress({
@@ -1734,7 +1881,12 @@ export function BatchPanel({
       setCancelPending(false);
       setProgress('');
       setBatchProgress({fraction: 0, label: '', detail: ''});
+      setPages([]);
+      setOutFiles([]);
+      setTranslated('');
       setMessage('عملیات استخراج متن متوقف شد.');
+      showToast('پردازش لغو شد و خروجی‌های موقت پاکسازی شدند.');
+      void fetch('/api/jobs?mode=batch', {method: 'DELETE'}).catch(() => undefined);
       return;
     }
     setBatchProgress({
@@ -2489,88 +2641,26 @@ export function BatchPanel({
 
       {/* ستون چپ: کارت مرحلهٔ جاری */}
       <section className="workspace" aria-label="محیط پردازش دسته‌ای">
-        <div className="batch-project-bar">
-          <div
-            className={`batch-project-info${busy ? " is-disabled" : ""}`}
-            onClick={busy ? undefined : onOpenProjectManager}
-            style={{cursor: !busy && onOpenProjectManager ? "pointer" : "default", opacity: busy ? 0.6 : 1}}
-            title={!busy && onOpenProjectManager ? "کلیک برای باز کردن، تغییر یا ساخت پروژه جدید" : undefined}
-          >
-            <span style={{fontSize: '16px'}}>📁</span>
-            <strong>پروژه:</strong>
-            <span className="batch-project-name">{activeProjectMeta?.name || 'بدون پروژه (موقت)'}</span>
-            {activeProjectMeta?.sourcePath && (
-              <span className="batch-project-path" title={activeProjectMeta.sourcePath}>
-                ({activeProjectMeta.sourcePath})
-              </span>
-            )}
-            {saveStatus === 'saving' && <span className="batch-project-status saving">در حال ذخیره روی دیسک…</span>}
-            {saveStatus === 'saved' && <span className="batch-project-status saved">ذخیره‌شده روی دیسک ✓</span>}
-          </div>
-          <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
-            {activeProjectId && chapters.length > 0 && (
-              <div className="batch-chapter-controls" style={{display: 'inline-flex', alignItems: 'center', gap: '6px', marginInlineStart: '12px'}}>
-                <label htmlFor="batch-chapter-select" style={{fontSize: '13px', color: '#94a3b8'}}>📖 چپتر:</label>
-                <select
-                  id="batch-chapter-select"
-                  aria-label="انتخاب چپتر"
-                  disabled={Boolean(busy)}
-                  value={activeChapterId}
-                  onChange={e => void handleSwitchChapter(e.target.value)}
-                  className="batch-chapter-select"
-                  style={{
-                    background: '#162430',
-                    color: '#00ffcc',
-                    border: '1px solid #1f3b4d',
-                    borderRadius: '4px',
-                    padding: '2px 8px',
-                    fontSize: '13px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {chapters.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={Boolean(busy)}
-                  onClick={() => setChapterCreateOpen(true)}
-                  style={{fontSize: '12px', padding: '2px 6px'}}
-                  title="افزودن چپتر جدید به این پروژه"
-                >
-                  + چپتر جدید
-                </button>
-              </div>
-            )}
-            {onOpenProjectManager && (
-              <button
-                type="button"
-                className="batch-project-btn"
-                disabled={Boolean(busy)}
-                onClick={onOpenProjectManager}
-              >
-                مدیریت پروژه‌ها 📋
-              </button>
-            )}
-          </div>
-        </div>
-
         {sidebarCollapsed && (
           <nav className="compact-step-nav" aria-label="ناوبری فشرده مراحل">
             <span style={{fontSize: '12px', color: '#94a3b8', marginInlineEnd: '4px'}}>مراحل:</span>
-            {BATCH_STEPS.map(item => (
-              <span
-                key={item.id}
-                className={`compact-step-pill ${item.id === batchStep ? 'is-current' : ''}`}
-                title={item.title}
-              >
-                {item.id}. {item.title}
-              </span>
-            ))}
+            {ALL_PROJECT_STEPS.map(item => {
+              const isCurrent = prepStep < 4
+                ? item.prepStep === prepStep
+                : (item.prepStep === 4 && item.batchStep === batchStep);
+              const isDone = prepStep < 4
+                ? item.prepStep < prepStep
+                : (item.prepStep < 4 || (item.prepStep === 4 && (item.batchStep || 1) < batchStep));
+              return (
+                <span
+                  key={item.stepNum}
+                  className={`compact-step-pill ${isCurrent ? 'is-current' : isDone ? 'is-done' : ''}`}
+                  title={item.title}
+                >
+                  {item.stepNum}. {item.title}
+                </span>
+              );
+            })}
             <button
               type="button"
               className="sidebar-toggle-btn"
@@ -2583,55 +2673,791 @@ export function BatchPanel({
           </nav>
         )}
 
+        {/* پیام‌های وضعیت عمومی */}
         {message && <p className="wizard-status" role="status">{message}</p>}
 
-        <section className="wizard-card" aria-live="polite">
-          {batchStep === 1 && (
-            <>
-              <h2 className="wizard-title">مرحله ۱: انتخاب تصویر</h2>
+        {/* پاپ‌آپ اعلانات و هشدارها (SweetAlert/Modal سبک: با اینتر، دکمه تأیید، دکمه بستن یا کلیک بیرون بسته می‌شود) */}
+        {toast && (
+          <Overlay label="اعلان پیام" onBackdropClick={() => setToast('')}>
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              style={{
+                background: '#0f172a',
+                border: '1px solid #00ffcc',
+                boxShadow: '0 12px 35px rgba(0, 255, 204, 0.25)',
+                borderRadius: '12px',
+                padding: '24px 28px',
+                maxWidth: '420px',
+                width: '90%',
+                margin: 'auto',
+                color: '#f1f5f9',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+                textAlign: 'center',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{fontSize: '1.6rem', color: '#00ffcc'}}>✓</div>
+              <div style={{fontSize: '0.98rem', fontWeight: 600, color: '#f1f5f9'}}>
+                {toast.replace(/\s*✓\s*$/, '')}
+              </div>
+              <div style={{display: 'flex', justifyContent: 'center', marginTop: '4px'}}>
+                <button
+                  type="button"
+                  autoFocus
+                  className="batch-btn-compact primary"
+                  style={{padding: '6px 24px', height: '32px'}}
+                  onClick={() => setToast('')}
+                >
+                  تأیید
+                </button>
+              </div>
+            </div>
+          </Overlay>
+        )}
 
-              {activeProjectMeta?.sourceMode === 'folder' && folderFiles.length > 0 && (
-                <div className="batch-folder-card">
-                  <h3>📂 پوشهٔ متصل: {activeProjectMeta.sourcePath}</h3>
-                  <p>
-                    تعداد <b>{folderFiles.length}</b> تصویر در این پوشه آمادهٔ استخراج متن است (مستقیماً از دیسک بدون مصرف حافظه).
-                  </p>
-                  <button
-                    type="button"
-                    className="ocr primary"
-                    disabled={busy !== null}
-                    onClick={() => void extractFromFolder()}
-                    style={{fontSize: '15px', padding: '10px 24px'}}
-                  >
-                    🚀 شروع استخراج متن این پوشه ({folderFiles.length} تصویر)
-                  </button>
+        {prepStep === 1 && (
+          <div className="batch-wizard-step-container">
+            <div className="batch-wizard-header">
+              <h3>📁 مرحله ۱: انتخاب یا ایجاد پروژه</h3>
+            </div>
+
+            {/* ساخت پروژه جدید */}
+            <div style={{background: '#14212c', border: '1px solid rgba(0,255,204,0.25)', borderRadius: '8px', padding: '14px 16px', maxWidth: '520px'}}>
+              <h4 style={{margin: '0 0 10px', color: '#00ffcc', fontSize: '0.9rem'}}>✨ ایجاد پروژه جدید:</h4>
+              <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
+                <input
+                  type="text"
+                  className="project-form-input"
+                  style={{maxWidth: '260px', padding: '6px 10px', fontSize: '13px'}}
+                  value={wizardNewProjectName}
+                  onChange={e => setWizardNewProjectName(e.target.value)}
+                  onKeyDown={async e => {
+                    if (e.key === 'Enter' && wizardNewProjectName.trim()) {
+                      e.preventDefault();
+                      try {
+                        const res = await fetch('/api/projects', {
+                          method: 'POST',
+                          headers: {'Content-Type': 'application/json'},
+                          body: JSON.stringify({name: wizardNewProjectName.trim(), source_mode: 'folder'}),
+                        });
+                        if (res.ok) {
+                          setWizardNewProjectName('');
+                          await fetchProjectList();
+                          showToast('پروژه جدید با موفقیت ساخته شد ✓');
+                        }
+                      } catch {}
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="batch-btn-compact primary"
+                  disabled={!wizardNewProjectName.trim()}
+                  onClick={async () => {
+                    try {
+                      const res = await fetch('/api/projects', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({name: wizardNewProjectName.trim(), source_mode: 'folder'}),
+                      });
+                      if (res.ok) {
+                        setWizardNewProjectName('');
+                        await fetchProjectList();
+                        showToast('پروژه جدید با موفقیت ساخته شد ✓');
+                      }
+                    } catch {}
+                  }}
+                >
+                  ✨ ساخت پروژه
+                </button>
+              </div>
+            </div>
+
+            {/* فهرست پروژه‌های موجود */}
+            <div>
+              <h4 style={{margin: '14px 0 8px', color: '#cbd5e1', fontSize: '0.92rem'}}>
+                📋 پروژه‌های موجود ({projectList.length}):
+              </h4>
+              {projectListLoading ? (
+                <div style={{color: '#94a3b8', fontSize: '0.85rem'}}>در حال دریافت پروژه‌ها…</div>
+              ) : projectList.length === 0 ? (
+                <div style={{color: '#64748b', fontSize: '0.85rem'}}>هنوز پروژه‌ای ثبت نشده است. از کادر بالا اولین پروژه را بسازید.</div>
+              ) : (
+                <div className="batch-wizard-grid">
+                  {projectList.map(p => {
+                    const isSelected = p.id === activeProjectId;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`batch-project-card-item ${isSelected ? 'is-selected' : ''}`}
+                        onClick={() => {
+                          // کلیک روی بدنه کارت مودال مشخصات و آدرس را باز می‌کند
+                          setInfoModalProject(p);
+                        }}
+                        style={{cursor: 'pointer'}}
+                      >
+                        <div className="batch-project-card-title" style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+                          <span>{p.name}</span>
+                          <button
+                            type="button"
+                            className="icon-button trash"
+                            title="حذف این پروژه"
+                            style={{color: '#f87171', padding: '2px 4px'}}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              if (confirm(`آیا از حذف کامل پروژه «${p.name}» مطمئن هستید؟`)) {
+                                try {
+                                  const delRes = await fetch(`/api/projects/${p.id}`, {method: 'DELETE'});
+                                  if (delRes.ok) {
+                                    if (activeProjectId === p.id) {
+                                      onActiveProjectChange?.('');
+                                    }
+                                    await fetchProjectList();
+                                    showToast(`پروژه «${p.name}» حذف شد.`);
+                                  }
+                                } catch {}
+                              }
+                            }}
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                        <div className="batch-project-card-meta">
+                          <span>📚 {p.totalChapters ?? 0} چپتر</span>
+                          {isSelected && <span style={{color: '#00ffcc', fontWeight: 'bold'}}>• فعال ★</span>}
+                        </div>
+                        <div style={{marginTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+                          <span style={{fontSize: '0.72rem', color: '#94a3b8'}}>برای مشاهده مشخصات کلیک کنید</span>
+                          <button
+                            type="button"
+                            className="batch-btn-compact primary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onActiveProjectChange?.(p.id);
+                              setPrepStep(2);
+                            }}
+                          >
+                            انتخاب پروژه ←
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
+            </div>
 
-              <div className="upload-bar">
-                <span className="upload-bar-label">تصویرهای ورودی</span>
-                {files.length > 0 && !busy && (
+            {/* مودال جمع‌وجور مشخصات و آدرس فیزیکی پروژه */}
+            {infoModalProject && (
+              <Overlay label="مشخصات و آدرس پروژه" onBackdropClick={() => setInfoModalProject(null)}>
+                <div style={{
+                  background: '#0e1726',
+                  border: '1px solid #1f3b4d',
+                  borderRadius: '10px',
+                  padding: '20px',
+                  maxWidth: '520px',
+                  width: '90%',
+                  margin: 'auto',
+                  boxShadow: '0 10px 40px rgba(0,0,0,0.6)',
+                }}>
+                  <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px'}}>
+                    <h3 style={{margin: 0, fontSize: '1.1rem', color: '#00ffcc'}}>
+                      📁 مشخصات پروژه: {infoModalProject.name}
+                    </h3>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => setInfoModalProject(null)}
+                      title="بستن"
+                      style={{fontSize: '16px', color: '#94a3b8'}}
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div style={{display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '0.88rem', color: '#e2e8f0'}}>
+                    <div>
+                      <strong style={{color: '#94a3b8'}}>تعداد چپترها:</strong>{' '}
+                      <span>{infoModalProject.totalChapters ?? 0} چپتر</span>
+                    </div>
+
+                    <div>
+                      <strong style={{color: '#94a3b8'}}>مسیر فیزیکی فولدر در کامپیوتر:</strong>
+                      <div style={{
+                        background: '#070d19',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        borderRadius: '6px',
+                        padding: '8px 10px',
+                        marginTop: '6px',
+                        fontSize: '0.82rem',
+                        fontFamily: 'monospace',
+                        direction: 'ltr',
+                        wordBreak: 'break-all',
+                        color: '#38bdf8',
+                        userSelect: 'all',
+                      }}>
+                        {infoModalProject.storagePath || infoModalProject.sourcePath || 'در حال آماده‌سازی…'}
+                      </div>
+                    </div>
+
+                    <div style={{display: 'flex', gap: '8px', marginTop: '6px'}}>
+                      <button
+                        type="button"
+                        className="batch-btn-compact primary"
+                        onClick={async () => {
+                          const target = infoModalProject.storagePath || infoModalProject.sourcePath || '';
+                          if (target && navigator.clipboard) {
+                            await navigator.clipboard.writeText(target);
+                            showToast('آدرس فولدر با موفقیت کپی شد ✓');
+                          }
+                        }}
+                      >
+                        📋 کپی آدرس فولدر
+                      </button>
+                      <button
+                        type="button"
+                        className="batch-btn-compact ghost"
+                        onClick={() => setInfoModalProject(null)}
+                        style={{marginInlineStart: 'auto'}}
+                      >
+                        بستن
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </Overlay>
+            )}
+          </div>
+        )}
+
+        {prepStep === 2 && (
+          <div className="batch-wizard-step-container">
+            <div className="batch-wizard-header">
+              <h3>🌐 مرحله ۲: افزودن یا دانلود چپترها ({activeProjectMeta?.name || 'پروژه'})</h3>
+            </div>
+
+            {/* گزینه‌های دانلودر یا جایگذاری دستی */}
+            <div style={{display: 'flex', gap: '10px', marginBottom: '14px'}}>
+              <button
+                type="button"
+                className={`batch-btn-compact ${wizardTab === 'crawler' ? 'primary' : 'ghost'}`}
+                onClick={() => setWizardTab('crawler')}
+              >
+                🌐 دانلود خودکار از آدرس اینترنتی (دانلودر هوشمند)
+              </button>
+              <button
+                type="button"
+                className={`batch-btn-compact ${wizardTab === 'manual' ? 'primary' : 'ghost'}`}
+                onClick={() => setWizardTab('manual')}
+              >
+                📂 جایگذاری دستی فولدرها در ویندوز اکسپلورر
+              </button>
+            </div>
+
+            {wizardTab === 'crawler' ? (
+              <div className="project-crawler-box" style={{background: '#101c27'}}>
+                <div className="project-form-group" style={{gap: '4px'}}>
+                  <label htmlFor="wizard-crawler-url">آدرس صفحه یا چپتر مانهوا (URL):</label>
+                  <input
+                    id="wizard-crawler-url"
+                    type="url"
+                    dir="ltr"
+                    className="project-form-input"
+                    placeholder="https://vortexscans.org/series/shadow-slave/chapter-1"
+                    value={wizardCrawlerUrl}
+                    onChange={e => setWizardCrawlerUrl(e.target.value)}
+                  />
+                </div>
+
+                <div className="project-crawler-options">
+                  <span>محدوده دانلود:</span>
+                  <label>
+                    <input
+                      type="radio"
+                      name="wizardCrawlerMode"
+                      checked={wizardCrawlerMode === 'missing'}
+                      onChange={() => setWizardCrawlerMode('missing')}
+                    />
+                    فقط چپترهای جدید (دانلود نشده)
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="wizardCrawlerMode"
+                      checked={wizardCrawlerMode === 'all'}
+                      onChange={() => setWizardCrawlerMode('all')}
+                    />
+                    تمام چپترها
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="wizardCrawlerMode"
+                      checked={wizardCrawlerMode === 'range'}
+                      onChange={() => setWizardCrawlerMode('range')}
+                    />
+                    محدوده مشخص
+                  </label>
+
+                  {wizardCrawlerMode === 'range' && (
+                    <div className="project-range-inputs">
+                      <span>از چپتر</span>
+                      <input
+                        type="number"
+                        min={0}
+                        className="project-form-input"
+                        value={wizardRangeFrom}
+                        onChange={e => setWizardRangeFrom(Math.max(0, parseInt(e.target.value) || 0))}
+                      />
+                      <span>تا</span>
+                      <input
+                        type="number"
+                        min={0}
+                        className="project-form-input"
+                        value={wizardRangeTo}
+                        onChange={e => setWizardRangeTo(Math.max(0, parseInt(e.target.value) || 0))}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {wizardStatus && (
+                  <div className="project-crawler-progress">
+                    ⏳ {wizardStatus}
+                  </div>
+                )}
+
+                <div style={{marginTop: '12px'}}>
                   <button
                     type="button"
-                    className="icon-button trash"
-                    onClick={() => {setFiles([]); setPages([]);}}
-                    disabled={busy !== null}
-                    aria-label="پاک‌کردن تصویرهای انتخاب‌شده"
-                    title="پاک‌کردن تصویرهای انتخاب‌شده"
+                    className="batch-btn-compact primary"
+                    disabled={wizardBusy || !wizardCrawlerUrl.trim() || !activeProjectMeta}
+                    onClick={async () => {
+                      if (!activeProjectMeta) return;
+                      setWizardBusy(true);
+                      setWizardStatus('در حال بررسی و مپ کردن چپترها…');
+                      try {
+                        const mapRes = await fetch('/api/crawler/map', {
+                          method: 'POST',
+                          headers: {'Content-Type': 'application/json'},
+                          body: JSON.stringify({
+                            url: wizardCrawlerUrl.trim(),
+                            series_name: activeProjectMeta.name,
+                            max_chapters: 500,
+                          }),
+                        });
+                        if (!mapRes.ok) {
+                          const err = await mapRes.json().catch(() => ({}));
+                          throw new Error(err.detail || 'خطا در ارتباط با سایت');
+                        }
+                        const mapData = await mapRes.json();
+                        setWizardStatus(`شناسایی ${mapData.chaptersCount} چپتر. در حال آماده‌سازی دانلود…`);
+
+                        // پولینگ وضعیت دانلود برای نمایش لحظه‌ای: Chapter X: عکس Y از Z
+                        let pollTimer: number | null = window.setInterval(async () => {
+                          try {
+                            const stRes = await fetch('/api/crawler/status');
+                            if (stRes.ok) {
+                              const st = await stRes.json();
+                              const pr = st?.progress;
+                              if (pr && pr.stage === 'downloading') {
+                                const title = pr.chapterTitle || 'Chapter';
+                                const imgCur = pr.imageCurrent ?? 1;
+                                const imgTot = pr.imageTotal ?? 1;
+                                setWizardStatus(`${title}: عکس ${imgCur} از ${imgTot}`);
+                              }
+                            }
+                          } catch {}
+                        }, 250);
+
+                        let dlRes: Response;
+                        try {
+                          dlRes = await fetch('/api/crawler/download', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({
+                              series_name: activeProjectMeta.name,
+                              mode: wizardCrawlerMode,
+                              range_from: wizardRangeFrom,
+                              range_to: wizardRangeTo,
+                            }),
+                          });
+                        } finally {
+                          if (pollTimer !== null) {
+                            clearInterval(pollTimer);
+                            pollTimer = null;
+                          }
+                        }
+                        if (!dlRes.ok) {
+                          const err = await dlRes.json().catch(() => ({}));
+                          throw new Error(err.detail || 'خطا در دانلود چپترها');
+                        }
+                        // پس از دانلود، سینک را صدا می‌زنیم
+                        const syncRes = await fetch(`/api/projects/${activeProjectMeta.id}/sync`, {method: 'POST'});
+                        if (syncRes.ok) {
+                          const syncData = await syncRes.json();
+                          if (syncData.chapters) setChapters(syncData.chapters);
+                        }
+                        setWizardStatus('');
+                        showToast('دانلود چپترها با موفقیت انجام شد ✓');
+                      } catch (err) {
+                        setWizardStatus('');
+                        showToast(err instanceof Error ? err.message : 'خطا در دانلود چپترها');
+                      } finally {
+                        setWizardBusy(false);
+                      }
+                    }}
                   >
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-                         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3 6h18" />
-                      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      <path d="M10 11v6" />
-                      <path d="M14 11v6" />
-                    </svg>
+                    {wizardBusy ? 'در حال دریافت…' : '🚀 شروع دانلود چپترها'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{background: '#101c27', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', padding: '16px'}}>
+                <p style={{margin: '0 0 10px', color: '#e2e8f0', fontSize: '0.88rem'}}>
+                  شما می‌توانید چپترها را مستقیماً داخل پوشهٔ انگلیسی <code>en</code> پروژه قرار دهید. برنامه به صورت خودکار پوشهٔ متناظر در <code>fa</code> را می‌سازد و سینک می‌کند.
+                </p>
+                <div style={{display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
+                  <button
+                    type="button"
+                    className="batch-btn-compact ghost"
+                    onClick={async () => {
+                      const target = activeProjectMeta?.storagePath || activeProjectMeta?.sourcePath || '';
+                      if (target && navigator.clipboard) {
+                        await navigator.clipboard.writeText(target);
+                        showToast('آدرس پروژه در کلیپ‌بورد کپی شد ✓');
+                      }
+                    }}
+                  >
+                    📋 کپی آدرس فولدر
+                  </button>
+                  <button
+                    type="button"
+                    className="batch-btn-compact primary"
+                    onClick={async () => {
+                      if (!activeProjectId) return;
+                      const res = await fetch(`/api/projects/${activeProjectId}/sync`, {method: 'POST'});
+                      if (res.ok) {
+                        const data = await res.json();
+                        if (data.chapters) setChapters(data.chapters);
+                        showToast('سینک پوشه‌ها با موفقیت انجام شد ✓');
+                      }
+                    }}
+                  >
+                    🔄 بررسی و سینک پوشه‌ها
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* بخش نمایش وضعیت چپترهای دانلود شده / موجود در مرحله ۲ */}
+            <div style={{marginTop: '20px', background: '#0a141d', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '8px', padding: '14px'}}>
+              <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px'}}>
+                <span style={{fontWeight: 700, fontSize: '0.88rem', color: '#00ffcc'}}>
+                  📚 چپترهای موجود در این پروژه ({chapters.length} چپتر):
+                </span>
+                {chapters.length > 3 && (
+                  <button
+                    type="button"
+                    className="batch-btn-compact ghost"
+                    style={{fontSize: '0.75rem', height: '24px', padding: '2px 8px'}}
+                    onClick={() => setShowAllStage2Chapters(!showAllStage2Chapters)}
+                  >
+                    {showAllStage2Chapters ? 'بستن لیست' : `نمایش همه (${chapters.length})`}
                   </button>
                 )}
               </div>
 
-              {busy === 'extract' ? (
+              {chapters.length === 0 ? (
+                <p style={{margin: 0, color: '#94a3b8', fontSize: '0.82rem'}}>
+                  هنوز هیچ چپتری در این پروژه دانلود یا ثبت نشده است. با دکمهٔ بالا می‌توانید دانلود خودکار را آغاز کنید.
+                </p>
+              ) : (
+                <div style={{display: 'flex', flexDirection: 'column', gap: '6px'}}>
+                  {(showAllStage2Chapters ? chapters : chapters.slice(0, 3)).map((ch) => {
+                    const totalImgs = ch.totalPages || ch.enCount || 0;
+                    const doneImgs = ch.donePages || ch.faCount || 0;
+                    const isFullyDone = totalImgs > 0 && doneImgs >= totalImgs;
+                    const isInProgress = (ch.step && ch.step > 1) || (doneImgs > 0 && doneImgs < totalImgs);
+
+                    return (
+                      <div
+                        key={ch.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '6px 12px',
+                          background: '#101c27',
+                          borderRadius: '6px',
+                          border: '1px solid rgba(255,255,255,0.05)',
+                          fontSize: '0.84rem',
+                        }}
+                      >
+                        <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
+                          <span style={{color: '#38bdf8', fontWeight: 600}}>
+                            {ch.chapterNumber === 0 ? 'چپتر ۰ (پرولوگ)' : `چپتر ${ch.chapterNumber}`}
+                          </span>
+                        </div>
+                        <div style={{display: 'inline-flex', alignItems: 'center', gap: '6px'}}>
+                          {isFullyDone ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              background: 'rgba(16, 185, 129, 0.15)',
+                              color: '#34d399',
+                              border: '1px solid rgba(16, 185, 129, 0.3)',
+                            }}>
+                              FA ✓
+                            </span>
+                          ) : isInProgress ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              background: 'rgba(245, 158, 11, 0.15)',
+                              color: '#fbbf24',
+                              border: '1px solid rgba(245, 158, 11, 0.3)',
+                            }}>
+                              FA ● (در حال کار)
+                            </span>
+                          ) : (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              background: 'rgba(239, 68, 68, 0.15)',
+                              color: '#f87171',
+                              border: '1px solid rgba(239, 68, 68, 0.3)',
+                            }}>
+                              FA ✗ (ترجمه نشده)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="batch-wizard-nav-row" style={{marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+              <button
+                type="button"
+                className="batch-btn-compact ghost"
+                onClick={() => setPrepStep(1)}
+              >
+                → بازگشت به مرحله ۱ (انتخاب پروژه)
+              </button>
+              <button
+                type="button"
+                className="batch-btn-compact primary"
+                onClick={() => setPrepStep(3)}
+              >
+                ادامه به مرحله ۳: انتخاب چپتر کاری ←
+              </button>
+            </div>
+          </div>
+        )}
+
+        {prepStep === 3 && (
+          <div className="batch-wizard-step-container">
+            <div className="batch-wizard-header">
+              <h3>📖 مرحله ۳: انتخاب چپتر برای کار ترجمه ({activeProjectMeta?.name || 'پروژه'})</h3>
+              <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
+                <button
+                  type="button"
+                  className="batch-btn-compact ghost"
+                  onClick={async () => {
+                    if (!activeProjectId) return;
+                    const res = await fetch(`/api/projects/${activeProjectId}/sync`, {method: 'POST'});
+                    if (res.ok) {
+                      const data = await res.json();
+                      if (data.chapters) setChapters(data.chapters);
+                      showToast('سینک پوشه‌ها انجام شد ✓');
+                    }
+                  }}
+                >
+                  🔄 سینک پوشه‌ها
+                </button>
+              </div>
+            </div>
+
+            <p style={{margin: '0', color: '#94a3b8', fontSize: '0.88rem'}}>
+              لطفاً چپتری را که می‌خواهید روی تصاویر آن کار کنید انتخاب نمایید:
+            </p>
+
+            {chapters.length === 0 ? (
+              <div style={{color: '#f87171', padding: '12px 0'}}>
+                هنوز هیچ چپتری در این پروژه یافت نشد. لطفاً در مرحلهٔ ۲ چپترها را دانلود یا داخل پوشه کپی کنید.
+              </div>
+            ) : (
+              <div className="batch-chapter-grid-selection">
+                {chapters.map(ch => {
+                  const isActive = ch.id === activeChapterId;
+                  const totalImgs = ch.totalPages || ch.enCount || 0;
+                  const doneImgs = ch.donePages || ch.faCount || 0;
+                  const isFullyDone = totalImgs > 0 && doneImgs >= totalImgs;
+                  const isInProgress = (ch.step && ch.step > 1) || (doneImgs > 0 && doneImgs < totalImgs);
+
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`batch-chapter-card-btn ${isActive ? 'is-active' : ''}`}
+                      onClick={async () => {
+                        await handleSwitchChapter(ch.id);
+                        setPrepStep(4);
+                      }}
+                    >
+                      <div style={{display: 'flex', flexDirection: 'column', gap: '4px'}}>
+                        <div style={{fontWeight: 700, color: isActive ? '#00ffcc' : '#f1f5f9'}}>
+                          {ch.chapterNumber === 0 ? 'چپتر ۰ (پرولوگ)' : `چپتر ${ch.chapterNumber}`}
+                        </div>
+                        <div>
+                          {isFullyDone ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              background: 'rgba(16, 185, 129, 0.15)',
+                              color: '#34d399',
+                              border: '1px solid rgba(16, 185, 129, 0.3)',
+                            }}>
+                              FA ✓ (کامل)
+                            </span>
+                          ) : isInProgress ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              background: 'rgba(245, 158, 11, 0.15)',
+                              color: '#fbbf24',
+                              border: '1px solid rgba(245, 158, 11, 0.3)',
+                            }}>
+                              FA ● (در حال کار)
+                            </span>
+                          ) : (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              background: 'rgba(239, 68, 68, 0.15)',
+                              color: '#f87171',
+                              border: '1px solid rgba(239, 68, 68, 0.3)',
+                            }}>
+                              FA ✗ (ترجمه نشده)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ghost small"
+                        style={{padding: '2px 8px', fontSize: '0.75rem'}}
+                      >
+                        ورود ↗
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="batch-wizard-nav-row">
+              <button
+                type="button"
+                className="batch-btn-compact ghost"
+                onClick={() => setPrepStep(2)}
+              >
+                → بازگشت به مرحله ۲ (افزودن چپتر)
+              </button>
+              {activeChapterId && (
+                <button
+                  type="button"
+                  className="batch-btn-compact primary"
+                  onClick={() => setPrepStep(4)}
+                >
+                  ورود به مرحله ۴: استخراج متن و ترجمه ←
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {prepStep === 4 && (
+        <section className={`wizard-card${busy ? ' is-processing-lock' : ''}`} aria-live="polite">
+          {batchStep === 1 && (
+            <>
+              {/* هدر مرحله ۴: عنوان و دکمه آغاز پردازش در بالا */}
+              <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px'}}>
+                <h3 style={{margin: 0, fontSize: '1rem', color: '#f1f5f9'}}>
+                  مرحله ۴: استخراج متن و شروع ترجمه ({activeChapter?.name || 'چپتر جاری'})
+                </h3>
+                <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
+                  {saveStatus === 'saving' && (
+                    <span style={{fontSize: '0.78rem', color: '#fbbf24'}}>در حال ذخیره…</span>
+                  )}
+                  {saveStatus === 'saved' && (
+                    <span style={{fontSize: '0.78rem', color: '#34d399'}}>ذخیره شد ✓</span>
+                  )}
+                  <button
+                    type="button"
+                    className="batch-btn-compact ghost"
+                    onClick={() => void handleExplicitSave()}
+                    disabled={Boolean(busy)}
+                    title="ذخیره صریح وضعیت چپتر، متن‌ها و کادرها روی دیسک"
+                  >
+                    💾 ذخیره کار
+                  </button>
+                  {!busy && (
+                    <button
+                      type="button"
+                      className="batch-btn-compact primary"
+                      onClick={() => {
+                        if (activeChapter?.sourcePath && folderFiles.length > 0) {
+                          void extractFromFolder();
+                        } else {
+                          void extract();
+                        }
+                      }}
+                      disabled={(!activeChapter?.sourcePath || folderFiles.length === 0) && files.length === 0}
+                    >
+                      🚀 آغاز پردازش
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* نوار پیشرفت در صورت فعال بودن استخراج */}
+              {busy === 'extract' && (
                 <BatchProgressBar
                   progress={batchProgress}
                   detail={batchProgress.detail || progress}
@@ -2639,57 +3465,125 @@ export function BatchPanel({
                   cancelPending={cancelPending}
                   ariaLabel="پیشرفت استخراج متن"
                 />
-              ) : (
-                <div
-                  className={`select batch-drop${dragOver ? ' drag-over' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  aria-label="ناحیهٔ انداختن یا چسباندن تصویرها"
-                  onClick={() => folderPicker.current?.click() ?? picker.current?.click()}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      folderPicker.current?.click() ?? picker.current?.click();
-                    }
-                  }}
-                  onDragOver={event => {event.preventDefault(); setDragOver(true);}}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={event => {
-                    event.preventDefault();
-                    setDragOver(false);
-                    if (hasDirectoryEntry(event.dataTransfer)) {
-                      void extractDroppedFiles(event.dataTransfer).then(addFiles);
-                    } else {
-                      addFiles(event.dataTransfer.files);
-                    }
-                  }}
-                >
-                  <input
-                    ref={folderPicker}
-                    type="file"
-                    multiple
-                    aria-label="انتخاب فولدر"
-                    hidden
-                    {...({webkitdirectory: '', directory: ''} as React.InputHTMLAttributes<HTMLInputElement>)}
-                    onChange={event => {addFiles(event.target.files); event.target.value = '';}}
-                  />
-                  <input
-                    ref={picker}
-                    type="file"
-                    multiple
-                    accept="image/png,image/jpeg,image/webp"
-                    aria-label="انتخاب تصویرها"
-                    hidden
-                    onChange={event => {addFiles(event.target.files); event.target.value = '';}}
-                  />
-                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#9bf3cc" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="17 8 12 3 7 8" />
-                    <line x1="12" y1="3" x2="12" y2="15" />
-                  </svg>
-                  <span>انتخاب فولدر یا رها کردن تصاویر</span>
+              )}
+
+              {/* پیش‌نمایش فهرست فایل‌های چپتر متصل */}
+              {!busy && activeChapter?.sourcePath && folderFiles.length > 0 && (
+                <div className="batch-folder-card" style={{marginBottom: '16px'}}>
+                  <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px'}}>
+                    <span style={{fontSize: '0.88rem', color: '#00ffcc', fontWeight: 'bold'}}>
+                      فهرست تصاویر چپتر ({folderFiles.length} تصویر):
+                    </span>
+                    {folderFiles.length > 3 && (
+                      <button
+                        type="button"
+                        className="batch-btn-compact ghost"
+                        onClick={() => setShowAllFiles(prev => !prev)}
+                        style={{fontSize: '11px', padding: '2px 8px'}}
+                      >
+                        {showAllFiles ? 'نمایش کمتر ▴' : `مشاهده همه (${folderFiles.length}) ▾`}
+                      </button>
+                    )}
+                  </div>
+                  <ul className={`batch-list${showAllFiles ? " is-scrollable" : ""}`} style={{maxHeight: showAllFiles ? '260px' : '110px', margin: 0}}>
+                    {(showAllFiles ? folderFiles : folderFiles.slice(0, 3)).map((f, i) => (
+                      <li key={f.path || f.name} className="batch-row" style={{padding: '4px 8px', fontSize: '0.84rem'}}>
+                        <span dir="ltr">{i + 1}. {f.name}</span>
+                        <small className="fonts-note">{f.size ? (f.size / 1024).toFixed(0) + ' KB' : ''}</small>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
+
+              {/* در صورتی که پوشه چپتر فایلی نداشت یا کاربر خواست دستی اضافه کند */}
+              {!busy && (!activeChapter?.sourcePath || folderFiles.length === 0) && (
+                <>
+                  <div className="upload-bar">
+                    <span className="upload-bar-label">تصویرهای ورودی</span>
+                    {files.length > 0 && (
+                      <button
+                        type="button"
+                        className="icon-button trash"
+                        onClick={() => {setFiles([]); setPages([]);}}
+                        aria-label="پاک‌کردن تصویرهای انتخاب‌شده"
+                        title="پاک‌کردن تصویرهای انتخاب‌شده"
+                      >
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 6h18" />
+                          <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                          <path d="M10 11v6" />
+                          <path d="M14 11v6" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    className={`select batch-drop${dragOver ? ' drag-over' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="ناحیهٔ انداختن یا چسباندن تصویرها"
+                    onClick={() => folderPicker.current?.click() ?? picker.current?.click()}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        folderPicker.current?.click() ?? picker.current?.click();
+                      }
+                    }}
+                    onDragOver={event => {event.preventDefault(); setDragOver(true);}}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={event => {
+                      event.preventDefault();
+                      setDragOver(false);
+                      if (hasDirectoryEntry(event.dataTransfer)) {
+                        void extractDroppedFiles(event.dataTransfer).then(addFiles);
+                      } else {
+                        addFiles(event.dataTransfer.files);
+                      }
+                    }}
+                  >
+                    <input
+                      ref={folderPicker}
+                      type="file"
+                      multiple
+                      aria-label="انتخاب فولدر"
+                      hidden
+                      {...({webkitdirectory: '', directory: ''} as React.InputHTMLAttributes<HTMLInputElement>)}
+                      onChange={event => {addFiles(event.target.files); event.target.value = '';}}
+                    />
+                    <input
+                      ref={picker}
+                      type="file"
+                      multiple
+                      accept="image/png,image/jpeg,image/webp"
+                      aria-label="انتخاب تصویرها"
+                      hidden
+                      onChange={event => {addFiles(event.target.files); event.target.value = '';}}
+                    />
+                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#9bf3cc" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                    <span>انتخاب فولدر یا رها کردن تصاویر این چپتر</span>
+                  </div>
+                </>
+              )}
+
+              {/* نوار ناوبری پایین مرحله ۴: دکمه بازگشت سمت راست پایین */}
+              <div className="batch-wizard-nav-row" style={{marginTop: '20px', display: 'flex', justifyContent: 'flex-start', alignItems: 'center'}}>
+                <button
+                  type="button"
+                  className="batch-btn-compact ghost"
+                  onClick={() => setPrepStep(3)}
+                  disabled={busy !== null}
+                >
+                  → بازگشت به مرحله ۳
+                </button>
+              </div>
 
               {files.length > 0 && !busy && (
                 <div className="wizard-nav start">
@@ -2850,6 +3744,18 @@ export function BatchPanel({
                     >
                       <span className="filter-words-icon">📜</span>
                       <span>قالب پرامپت</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="filter-words-btn"
+                      style={{background: 'rgba(0, 255, 204, 0.12)', borderColor: '#00ffcc'}}
+                      onClick={() => void handleExplicitSave()}
+                      disabled={Boolean(busy)}
+                      title="ذخیره متن ترجمه‌شده، متن انگلیسی و کادربندی‌ها روی دیسک"
+                    >
+                      <span className="filter-words-icon">💾</span>
+                      <span>{saveStatus === 'saving' ? 'در حال ذخیره…' : saveStatus === 'saved' ? 'ذخیره شد ✓' : 'ذخیره کار'}</span>
                     </button>
                   </div>
                 </div>
@@ -3428,6 +4334,7 @@ export function BatchPanel({
             </>
           )}
         </section>
+        )}
       </section>
 
       <BatchOcrModal

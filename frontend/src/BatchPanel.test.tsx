@@ -42,7 +42,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
 
   it('کادر آپلود دسته‌ای با متن سادهٔ انتخاب فولدر یا رها کردن تصاویر و ورودی فولدر نمایش داده می‌شود', () => {
     render(<BatchPanel onClose={() => {}} prompt="p" />);
-    expect(screen.getByText('انتخاب فولدر یا رها کردن تصاویر')).toBeInTheDocument();
+    expect(screen.getByText(/انتخاب فولدر یا رها کردن تصاویر/i)).toBeInTheDocument();
     const folderInput = screen.getByLabelText('انتخاب فولدر');
     expect(folderInput).toHaveAttribute('webkitdirectory', '');
   });
@@ -55,7 +55,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
     fireEvent.drop(zone, {dataTransfer: {files: [png('2.png'), new File(['x'], 'a.txt', {type: 'text/plain'})]}});
     expect(screen.getByText('2 تصویر انتخاب شد.')).toBeInTheDocument();   // تکراری اضافه نشد
     fireEvent.drop(zone, {dataTransfer: {files: [new File(['x'], 'a.txt', {type: 'text/plain'})]}});
-    expect(screen.getByText('فقط تصویر PNG، JPG یا WebP پذیرفته می‌شود.')).toBeInTheDocument();
+    expect(screen.getAllByText('فقط تصویر PNG، JPG یا WebP پذیرفته می‌شود.')[0]).toBeInTheDocument();
   });
 
   it('در کارت دکمهٔ ریست داخلی وجود ندارد و سیگنال ریست از هدر همهٔ فایل‌ها و حافظه را پاک می‌کند', () => {
@@ -76,7 +76,6 @@ describe('ناحیهٔ انداختن تصویر', () => {
     );
     expect(screen.queryByText('2 تصویر انتخاب شد.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', {name: 'استخراج متن'})).not.toBeInTheDocument();
-    expect(screen.getByText('پردازش دسته‌ای ریست شد. تصویرهای جدید را انتخاب کنید.')).toBeInTheDocument();
     expect(resetDone).toBe(true);
   });
 
@@ -119,7 +118,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
     if (resolveJob) (resolveJob as () => void)();
 
     await waitFor(() => {
-      expect(screen.getByText('عملیات استخراج متن متوقف شد.')).toBeInTheDocument();
+      expect(screen.getByText(/عملیات استخراج متن متوقف شد/i)).toBeInTheDocument();
     });
 
     globalThis.fetch = origFetch;

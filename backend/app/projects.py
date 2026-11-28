@@ -25,9 +25,46 @@ class ProjectManager:
             self.data_dir = Path(data_dir)
         self.projects_dir = self.data_dir / "projects"
         self.projects_dir.mkdir(parents=True, exist_ok=True)
+        self.manhwa_dir = self.data_dir / "manhwa"
+        self.manhwa_dir.mkdir(parents=True, exist_ok=True)
+
+    def _find_manhwa_dir_by_project_id(self, project_id: str) -> Optional[Path]:
+        """Finds the manhwa root directory containing this project_id in .t4/project.json."""
+        if not self.manhwa_dir.exists():
+            return None
+        for m_dir in self.manhwa_dir.iterdir():
+            if m_dir.is_dir():
+                pj_file = m_dir / ".t4" / "project.json"
+                if pj_file.exists():
+                    try:
+                        with open(pj_file, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                        if data.get("id") == project_id:
+                            return m_dir
+                    except Exception:
+                        pass
+        return None
 
     def _get_project_dir(self, project_id: str) -> Path:
+        # First check if there is an in-tree .t4 project in manhwa/
+        m_dir = self._find_manhwa_dir_by_project_id(project_id)
+        if m_dir:
+            return m_dir / ".t4"
+        # Check if project_id directly points to a legacy projects_dir
+        legacy = self.projects_dir / project_id
+        if legacy.exists() and (legacy / "project.json").exists():
+            return legacy
         return self.projects_dir / project_id
+
+    def get_storage_path(self, project_name: str) -> Path:
+        """Returns the canonical root directory on disk for this project's manhwa assets: manhwa/<safe_name>/"""
+        safe = re.sub(r'[\\/:*?"<>|]', "_", project_name).strip() or "Untitled"
+        p = self.manhwa_dir / safe
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "en").mkdir(parents=True, exist_ok=True)
+        (p / "fa").mkdir(parents=True, exist_ok=True)
+        (p / ".t4").mkdir(parents=True, exist_ok=True)
+        return p
 
     def _get_manifest_path(self, project_id: str) -> Path:
         return self._get_project_dir(project_id) / "project.json"
@@ -60,8 +97,8 @@ class ProjectManager:
     def _migrate_legacy_project_if_needed(self, manifest: dict) -> dict:
         """ارتقای خودکار پروژه‌های قدیمی تک‌فصل به ساختار چندچپتری بدون از دست رفتن هیچ داده‌ای."""
         project_id = manifest.get("id", "")
-        chapters = manifest.get("chapters")
-        if isinstance(chapters, list) and len(chapters) > 0 and manifest.get("activeChapterId"):
+        # اگر کلید chapters تعریف شده باشد (چه خالی و چه پر)، یعنی پروژه از ابتدا چندچپتری است
+        if "chapters" in manifest and isinstance(manifest["chapters"], list):
             return manifest
 
         chapters_dir = self._get_chapters_dir(project_id)
@@ -114,40 +151,209 @@ class ProjectManager:
         self._atomic_write_json(self._get_manifest_path(project_id), manifest)
         return manifest
 
+    def sync_project_folders(self, project_id: str, project_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        همگام‌سازی پوشه‌های en و fa با دیسک:
+        برای هر پوشه‌ای در en/، مطمئن می‌شود پوشه معادل در fa/ ساخته شده و در لیست چپترها قرار دارد.
+        """
+        manifest_path = self._get_manifest_path(project_id)
+        current_manifest: dict = {}
+        if manifest_path.exists():
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    current_manifest = json.load(f)
+            except Exception:
+                current_manifest = {}
+
+        name = project_name or current_manifest.get("name") or project_id
+        storage_root = self.get_storage_path(name)
+        en_root = storage_root / "en"
+        fa_root = storage_root / "fa"
+
+        existing_chapters = current_manifest.get("chapters", [])
+        existing_by_path = {
+            Path(c["sourcePath"]).resolve(): c
+            for c in existing_chapters
+            if c.get("sourcePath")
+        }
+        existing_by_name = {c.get("name"): c for c in existing_chapters if c.get("name")}
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated_chapters: List[Dict[str, Any]] = list(existing_chapters)
+
+        # Scrape subdirectories in en/
+        if en_root.exists() and en_root.is_dir():
+            subdirs = [d for d in en_root.iterdir() if d.is_dir()]
+            subdirs.sort(key=lambda x: natural_sort_key(x.name))
+
+            IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+            for ch_folder in subdirs:
+                # Ensure mirror folder in fa/ exists
+                mirror_fa = fa_root / ch_folder.name
+                mirror_fa.mkdir(parents=True, exist_ok=True)
+
+                # Count EN and FA images
+                en_count = sum(1 for f in ch_folder.iterdir() if f.is_file() and f.suffix.lower() in IMG_EXTS)
+                fa_count = sum(1 for f in mirror_fa.iterdir() if f.is_file() and f.suffix.lower() in IMG_EXTS)
+
+                resolved_en = ch_folder.resolve()
+                ch_item = existing_by_path.get(resolved_en) or existing_by_name.get(ch_folder.name)
+
+                # Extract chapter number if present
+                num_match = re.search(r'\d+', ch_folder.name)
+                extracted_num = int(num_match.group(0)) if num_match else len(updated_chapters) + 1
+
+                if not ch_item:
+                    ch_id = f"chap_{uuid.uuid4().hex[:8]}"
+                    ch_summary = {
+                        "id": ch_id,
+                        "chapterNumber": extracted_num,
+                        "name": ch_folder.name,
+                        "createdAt": now_iso,
+                        "updatedAt": now_iso,
+                        "step": 1,
+                        "totalPages": en_count,
+                        "donePages": fa_count,
+                        "enCount": en_count,
+                        "faCount": fa_count,
+                        "sourceMode": "folder",
+                        "sourcePath": str(resolved_en),
+                    }
+                    # Create chapter json file
+                    ch_data = {
+                        "id": ch_id,
+                        "projectId": project_id,
+                        "chapterNumber": extracted_num,
+                        "name": ch_folder.name,
+                        "createdAt": now_iso,
+                        "updatedAt": now_iso,
+                        "step": 1,
+                        "sourceMode": "folder",
+                        "sourcePath": str(resolved_en),
+                        "pages": [],
+                        "outFiles": [],
+                        "translated": "",
+                        "settings": {
+                            "promoAction": "replace",
+                            "filterSlanted": True,
+                            "quality": 90,
+                        },
+                    }
+                    self._atomic_write_json(self._get_chapter_path(project_id, ch_id), ch_data)
+                    updated_chapters.append(ch_summary)
+                    existing_by_path[resolved_en] = ch_summary
+                    existing_by_name[ch_folder.name] = ch_summary
+                else:
+                    # Update counts and sourcePath
+                    ch_item["enCount"] = en_count
+                    ch_item["faCount"] = fa_count
+                    if en_count > 0 and ch_item.get("totalPages", 0) == 0:
+                        ch_item["totalPages"] = en_count
+                    if fa_count > 0 and ch_item.get("donePages", 0) == 0:
+                        ch_item["donePages"] = fa_count
+                    ch_item["sourcePath"] = str(resolved_en)
+                    ch_item["sourceMode"] = "folder"
+                    ch_path = self._get_chapter_path(project_id, ch_item["id"])
+                    if ch_path.exists():
+                        try:
+                            with open(ch_path, "r", encoding="utf-8") as f:
+                                raw_ch = json.load(f)
+                            raw_ch["sourcePath"] = str(resolved_en)
+                            raw_ch["sourceMode"] = "folder"
+                            self._atomic_write_json(ch_path, raw_ch)
+                        except Exception:
+                            pass
+
+        if updated_chapters and manifest_path.exists():
+            current_manifest["chapters"] = updated_chapters
+            current_manifest["storagePath"] = str(storage_root)
+            current_manifest["enPath"] = str(en_root)
+            current_manifest["faPath"] = str(fa_root)
+            if not current_manifest.get("activeChapterId") and updated_chapters:
+                current_manifest["activeChapterId"] = updated_chapters[0]["id"]
+            current_manifest["updatedAt"] = now_iso
+            self._atomic_write_json(manifest_path, current_manifest)
+
+        return updated_chapters
+
     def list_projects(self) -> List[Dict[str, Any]]:
         results = []
-        if not self.projects_dir.exists():
-            return results
+        seen_ids = set()
 
-        for child in self.projects_dir.iterdir():
-            if child.is_dir():
-                manifest_file = child / "project.json"
-                if manifest_file.exists():
-                    try:
-                        proj = self.get_project(child.name)
-                        if not proj:
+        # 1. Scan manhwa root directories for in-tree .t4 projects
+        if self.manhwa_dir.exists():
+            for m_dir in self.manhwa_dir.iterdir():
+                if m_dir.is_dir():
+                    manifest_file = m_dir / ".t4" / "project.json"
+                    if manifest_file.exists():
+                        try:
+                            with open(manifest_file, "r", encoding="utf-8") as f:
+                                manifest_data = json.load(f)
+                            p_id = manifest_data.get("id") or m_dir.name
+                            proj = self.get_project(p_id)
+                            if not proj:
+                                continue
+                            seen_ids.add(proj.get("id", p_id))
+                            chapters = proj.get("chapters", [])
+                            total_pages = proj.get("totalPages", len(proj.get("pages", [])))
+                            done_pages = proj.get("donePages", sum(1 for p in proj.get("pages", []) if p.get("state") == "done"))
+                            results.append({
+                                "id": proj.get("id", p_id),
+                                "name": proj.get("name", m_dir.name),
+                                "createdAt": proj.get("createdAt", ""),
+                                "updatedAt": proj.get("updatedAt", ""),
+                                "step": proj.get("step", 1),
+                                "activeChapterId": proj.get("activeChapterId"),
+                                "chapterName": proj.get("chapterName", "چپتر ۱"),
+                                "chapterNumber": proj.get("chapterNumber", 1),
+                                "totalChapters": len(chapters),
+                                "totalPages": total_pages,
+                                "donePages": done_pages,
+                                "sourceMode": proj.get("sourceMode", "internal"),
+                                "sourcePath": proj.get("sourcePath"),
+                                "storagePath": str(m_dir),
+                                "enPath": str(m_dir / "en"),
+                                "faPath": str(m_dir / "fa"),
+                                "diskSizeMb": self._compute_dir_size_mb(m_dir),
+                            })
+                        except Exception:
                             continue
-                        chapters = proj.get("chapters", [])
-                        total_pages = proj.get("totalPages", len(proj.get("pages", [])))
-                        done_pages = proj.get("donePages", sum(1 for p in proj.get("pages", []) if p.get("state") == "done"))
-                        results.append({
-                            "id": proj.get("id", child.name),
-                            "name": proj.get("name", child.name),
-                            "createdAt": proj.get("createdAt", ""),
-                            "updatedAt": proj.get("updatedAt", ""),
-                            "step": proj.get("step", 1),
-                            "activeChapterId": proj.get("activeChapterId"),
-                            "chapterName": proj.get("chapterName", "چپتر ۱"),
-                            "chapterNumber": proj.get("chapterNumber", 1),
-                            "totalChapters": len(chapters),
-                            "totalPages": total_pages,
-                            "donePages": done_pages,
-                            "sourceMode": proj.get("sourceMode", "internal"),
-                            "sourcePath": proj.get("sourcePath"),
-                            "diskSizeMb": self._compute_dir_size_mb(child),
-                        })
-                    except Exception:
-                        continue
+
+        # 2. Scan legacy projects_dir for any projects not yet migrated
+        if self.projects_dir.exists():
+            for child in self.projects_dir.iterdir():
+                if child.is_dir() and child.name not in seen_ids:
+                    manifest_file = child / "project.json"
+                    if manifest_file.exists():
+                        try:
+                            proj = self.get_project(child.name)
+                            if not proj or proj.get("id") in seen_ids:
+                                continue
+                            seen_ids.add(proj.get("id", child.name))
+                            chapters = proj.get("chapters", [])
+                            total_pages = proj.get("totalPages", len(proj.get("pages", [])))
+                            done_pages = proj.get("donePages", sum(1 for p in proj.get("pages", []) if p.get("state") == "done"))
+                            results.append({
+                                "id": proj.get("id", child.name),
+                                "name": proj.get("name", child.name),
+                                "createdAt": proj.get("createdAt", ""),
+                                "updatedAt": proj.get("updatedAt", ""),
+                                "step": proj.get("step", 1),
+                                "activeChapterId": proj.get("activeChapterId"),
+                                "chapterName": proj.get("chapterName", "چپتر ۱"),
+                                "chapterNumber": proj.get("chapterNumber", 1),
+                                "totalChapters": len(chapters),
+                                "totalPages": total_pages,
+                                "donePages": done_pages,
+                                "sourceMode": proj.get("sourceMode", "internal"),
+                                "sourcePath": proj.get("sourcePath"),
+                                "storagePath": str(self.get_storage_path(proj.get("name", child.name))),
+                                "enPath": str(self.get_storage_path(proj.get("name", child.name)) / "en"),
+                                "faPath": str(self.get_storage_path(proj.get("name", child.name)) / "fa"),
+                                "diskSizeMb": self._compute_dir_size_mb(child),
+                            })
+                        except Exception:
+                            continue
 
         # Sort newest first
         results.sort(key=lambda x: x.get("updatedAt", ""), reverse=True)
@@ -160,77 +366,63 @@ class ProjectManager:
         source_mode: str = "internal",
         settings: Optional[dict] = None,
     ) -> Dict[str, Any]:
+        clean_name = name.strip() if name and name.strip() else f"پروژه {uuid.uuid4().hex[:6]}"
         project_id = f"proj_{uuid.uuid4().hex[:10]}"
-        proj_dir = self._get_project_dir(project_id)
-        proj_dir.mkdir(parents=True, exist_ok=True)
-        chapters_dir = self._get_chapters_dir(project_id)
+
+        # Ensure project storage root (manhwa/<clean_name>/) with en/, fa/, and .t4/ exists physically on disk
+        manhwa_root = self.get_storage_path(clean_name)
+        manhwa_root.mkdir(parents=True, exist_ok=True)
+        en_root = manhwa_root / "en"
+        en_root.mkdir(parents=True, exist_ok=True)
+        fa_root = manhwa_root / "fa"
+        fa_root.mkdir(parents=True, exist_ok=True)
+        dot_t4 = manhwa_root / ".t4"
+        dot_t4.mkdir(parents=True, exist_ok=True)
+        chapters_dir = dot_t4 / "chapters"
         chapters_dir.mkdir(parents=True, exist_ok=True)
 
-        now_iso = datetime.now(timezone.utc).isoformat()
         resolved_source_path = None
         if source_path:
             p = Path(source_path).resolve()
             if p.exists() and p.is_dir():
                 resolved_source_path = str(p)
                 source_mode = "folder"
+        elif source_mode == "folder":
+            resolved_source_path = str(en_root)
 
-        ch_id = "chap_01"
-        ch_data = {
-            "id": ch_id,
-            "projectId": project_id,
-            "chapterNumber": 1,
-            "name": "چپتر ۱",
+        # Initial empty manifest
+        manifest = {
+            "id": project_id,
+            "name": clean_name,
             "createdAt": now_iso,
             "updatedAt": now_iso,
+            "activeChapterId": None,
+            "chapters": [],
             "step": 1,
             "sourceMode": source_mode,
             "sourcePath": resolved_source_path,
+            "storagePath": str(manhwa_root),
+            "enPath": str(en_root),
+            "faPath": str(fa_root),
             "pages": [],
             "outFiles": [],
             "translated": "",
+            "chapterName": "",
+            "chapterNumber": 0,
             "settings": settings or {
                 "promoAction": "replace",
                 "filterSlanted": True,
                 "quality": 90,
             },
         }
-        self._atomic_write_json(self._get_chapter_path(project_id, ch_id), ch_data)
-
-        ch_summary = {
-            "id": ch_id,
-            "chapterNumber": 1,
-            "name": "چپتر ۱",
-            "createdAt": now_iso,
-            "updatedAt": now_iso,
-            "step": 1,
-            "totalPages": 0,
-            "donePages": 0,
-            "sourceMode": source_mode,
-            "sourcePath": resolved_source_path,
-        }
-
-        manifest = {
-            "id": project_id,
-            "name": name.strip() if name and name.strip() else f"پروژه {project_id[5:]}",
-            "createdAt": now_iso,
-            "updatedAt": now_iso,
-            "activeChapterId": ch_id,
-            "chapters": [ch_summary],
-            "step": 1,
-            "sourceMode": source_mode,
-            "sourcePath": resolved_source_path,
-            "pages": [],
-            "outFiles": [],
-            "translated": "",
-            "chapterName": "چپتر ۱",
-            "chapterNumber": 1,
-            "settings": ch_data["settings"],
-        }
-
         self._atomic_write_json(self._get_manifest_path(project_id), manifest)
-        return manifest
 
-    def get_project(self, project_id: str, chapter_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        # Sync disk chapters if any exist in the folder already
+        self.sync_project_folders(project_id, clean_name)
+
+        return self.get_project(project_id)
+
+    def get_project(self, project_id: str, chapter_id: Optional[str] = None, sync_folders: bool = True) -> Optional[Dict[str, Any]]:
         manifest_path = self._get_manifest_path(project_id)
         if not manifest_path.exists():
             return None
@@ -241,6 +433,13 @@ class ProjectManager:
             return None
 
         manifest = self._migrate_legacy_project_if_needed(manifest)
+        if sync_folders:
+            self.sync_project_folders(project_id, manifest.get("name"))
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    manifest = json.load(f)
+            except Exception:
+                pass
 
         target_ch_id = chapter_id or manifest.get("activeChapterId")
         if target_ch_id:
@@ -319,12 +518,21 @@ class ProjectManager:
         ch_id = f"chap_{uuid.uuid4().hex[:8]}"
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        resolved_source_path = None
+        # Ensure en and fa folders exist on disk for this chapter if project has storagePath
+        manhwa_root = self.get_storage_path(manifest.get("name") or project_id)
+        en_folder = manhwa_root / "en" / name
+        fa_folder = manhwa_root / "fa" / name
+        en_folder.mkdir(parents=True, exist_ok=True)
+        fa_folder.mkdir(parents=True, exist_ok=True)
+
+        resolved_source_path = str(en_folder.resolve())
         if source_path:
             p = Path(source_path).resolve()
             if p.exists() and p.is_dir():
                 resolved_source_path = str(p)
                 source_mode = "folder"
+        else:
+            source_mode = "folder"
 
         ch_data = {
             "id": ch_id,
@@ -427,6 +635,7 @@ class ProjectManager:
 
     def delete_chapter(self, project_id: str, chapter_id: str) -> bool:
         ch_path = self._get_chapter_path(project_id, chapter_id)
+        ch_data = self.get_chapter(project_id, chapter_id)
         if ch_path.exists():
             try:
                 ch_path.unlink()
@@ -446,6 +655,18 @@ class ProjectManager:
                 manifest["activeChapterId"] = chapters[0]["id"] if chapters else None
             manifest["updatedAt"] = datetime.now(timezone.utc).isoformat()
             self._atomic_write_json(manifest_path, manifest)
+
+            # If this chapter was linked to an on-disk en/ and fa/ folder, remove the empty chapter folder so sync doesn't resurrect it
+            if ch_data and ch_data.get("name"):
+                ch_name = ch_data["name"]
+                manhwa_root = self.get_storage_path(manifest.get("name") or project_id)
+                en_ch = manhwa_root / "en" / ch_name
+                fa_ch = manhwa_root / "fa" / ch_name
+                if en_ch.exists() and en_ch.is_dir() and not any(en_ch.iterdir()):
+                    shutil.rmtree(en_ch, ignore_errors=True)
+                if fa_ch.exists() and fa_ch.is_dir() and not any(fa_ch.iterdir()):
+                    shutil.rmtree(fa_ch, ignore_errors=True)
+
             return True
         except Exception:
             return False
@@ -472,6 +693,13 @@ class ProjectManager:
         if not proj_dir.exists():
             return False
         try:
+            # ابتدا مشخصات پروژه را می‌خوانیم تا پوشه فیزیکی manhwa را پیدا کنیم
+            proj = self.get_project(project_id)
+            if proj and proj.get("name"):
+                manhwa_root = self.get_storage_path(proj["name"])
+                if manhwa_root.exists() and manhwa_root.is_dir():
+                    shutil.rmtree(manhwa_root, ignore_errors=True)
+
             shutil.rmtree(proj_dir, ignore_errors=True)
             return True
         except Exception:

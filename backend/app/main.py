@@ -2941,6 +2941,21 @@ class ScanFolderInput(BaseModel):
     path: str
 
 
+class CrawlerMapInput(BaseModel):
+    url: str
+    series_name: str
+    target_dir: str | None = None
+    max_chapters: int = 500
+
+
+class CrawlerDownloadInput(BaseModel):
+    series_name: str
+    target_dir: str | None = None
+    mode: str = "missing"  # "missing", "all", "range"
+    range_from: int = 0
+    range_to: int = 1
+
+
 class CreateChapterInput(BaseModel):
     name: str | None = None
     chapter_number: int | None = None
@@ -2985,6 +3000,43 @@ def save_project_state(project_id: str, data: ProjectStateInput) -> dict:
     return proj
 
 
+@app.post("/api/projects/{project_id}/sync")
+def sync_project(project_id: str) -> dict:
+    pm = ProjectManager()
+    proj = pm.get_project(project_id)
+    if proj is None:
+        raise HTTPException(404, "پروژه یافت نشد.")
+    chapters = pm.sync_project_folders(project_id, proj.get("name"))
+    refreshed = pm.get_project(project_id)
+    return {"ok": True, "project": refreshed, "chapters": chapters}
+
+
+@app.post("/api/projects/{project_id}/open-folder")
+def open_project_folder_in_explorer(project_id: str) -> dict:
+    import subprocess
+    pm = ProjectManager()
+    proj = pm.get_project(project_id)
+    if proj is None:
+        raise HTTPException(404, "پروژه یافت نشد.")
+    
+    storage_path = proj.get("storagePath") or str(pm.get_storage_path(proj.get("name", project_id)))
+    path_obj = Path(storage_path).resolve()
+    path_obj.mkdir(parents=True, exist_ok=True)
+    (path_obj / "en").mkdir(parents=True, exist_ok=True)
+    (path_obj / "fa").mkdir(parents=True, exist_ok=True)
+    
+    try:
+        if platform.system() == "Windows":
+            os.startfile(str(path_obj))
+        elif platform.system() == "Darwin":
+            subprocess.run(["open", str(path_obj)], check=False)
+        else:
+            subprocess.run(["xdg-open", str(path_obj)], check=False)
+        return {"ok": True, "path": str(path_obj)}
+    except Exception as exc:
+        return {"ok": False, "path": str(path_obj), "error": str(exc)}
+
+
 @app.delete("/api/projects/{project_id}")
 def delete_project(project_id: str) -> dict:
     pm = ProjectManager()
@@ -3006,6 +3058,117 @@ async def browse_project_folder() -> dict:
     from app.projects import pick_folder_native
     path = await asyncio.to_thread(pick_folder_native)
     return {"path": path, "canceled": not bool(path)}
+
+
+_crawler_state: dict = {"running": False, "status": "idle", "progress": {}}
+
+
+@app.get("/api/crawler/status")
+def get_crawler_status() -> dict:
+    return _crawler_state
+
+
+@app.post("/api/crawler/cancel")
+def cancel_crawler() -> dict:
+    _crawler_state["cancel_requested"] = True
+    return {"ok": True}
+
+
+def _resolve_crawler_project_path(series_name: str, target_dir: str | None) -> Path:
+    from app.crawler import sanitize_filename
+    safe_name = sanitize_filename(series_name)
+    if target_dir and target_dir.strip():
+        root = Path(target_dir.strip())
+    else:
+        root = Path(os.environ.get("T4_DATA_DIR", str(Path.home() / ".t4-translate"))) / "manhwa"
+    root.mkdir(parents=True, exist_ok=True)
+    return root / safe_name
+
+
+@app.post("/api/crawler/map")
+async def crawler_build_map(data: CrawlerMapInput) -> dict:
+    from app.crawler import MangaCrawler
+    if not data.url.strip():
+        raise HTTPException(400, "آدرس اینترنتی (URL) الزامی است.")
+    if not data.series_name.strip():
+        raise HTTPException(400, "نام پروژه الزامی است.")
+
+    proj_path = _resolve_crawler_project_path(data.series_name, data.target_dir)
+    crawler = MangaCrawler(proj_path)
+
+    _crawler_state.update({"running": True, "status": "mapping", "cancel_requested": False, "progress": {}})
+
+    def report(info: dict):
+        _crawler_state["progress"] = info
+
+    def check_cancel() -> bool:
+        return bool(_crawler_state.get("cancel_requested"))
+
+    try:
+        manifest = await asyncio.to_thread(
+            crawler.build_map,
+            start_url=data.url.strip(),
+            series_name=data.series_name.strip(),
+            max_chapters=data.max_chapters,
+            on_progress=report,
+            cancel_check=check_cancel,
+        )
+        return {
+            "ok": True,
+            "manifest": manifest,
+            "projectPath": str(proj_path),
+            "enPath": str(crawler.en_dir),
+            "faPath": str(crawler.fa_dir),
+            "chaptersCount": len(manifest.get("chapters", [])),
+        }
+    except Exception as exc:
+        raise HTTPException(500, f"خطا در بررسی چپترها: {str(exc)}") from None
+    finally:
+        _crawler_state["running"] = False
+        _crawler_state["status"] = "idle"
+
+
+@app.post("/api/crawler/download")
+async def crawler_start_download(data: CrawlerDownloadInput) -> dict:
+    from app.crawler import MangaCrawler
+    if not data.series_name.strip():
+        raise HTTPException(400, "نام پروژه الزامی است.")
+
+    proj_path = _resolve_crawler_project_path(data.series_name, data.target_dir)
+    crawler = MangaCrawler(proj_path)
+    manifest = crawler.load_manifest()
+    if not manifest.get("chapters"):
+        raise HTTPException(400, "هیچ چپتری برای دانلود پیدا نشد. ابتدا آدرس چپترها را بررسی کنید.")
+
+    _crawler_state.update({"running": True, "status": "downloading", "cancel_requested": False, "progress": {}})
+
+    def report(info: dict):
+        _crawler_state["progress"] = info
+
+    def check_cancel() -> bool:
+        return bool(_crawler_state.get("cancel_requested"))
+
+    try:
+        result = await asyncio.to_thread(
+            crawler.download_chapters,
+            mode=data.mode,
+            range_from=data.range_from,
+            range_to=data.range_to,
+            on_progress=report,
+            cancel_check=check_cancel,
+        )
+        return {
+            "ok": True,
+            "result": result,
+            "projectPath": str(proj_path),
+            "enPath": str(crawler.en_dir),
+            "faPath": str(crawler.fa_dir),
+        }
+    except Exception as exc:
+        raise HTTPException(500, f"خطا در دانلود چپترها: {str(exc)}") from None
+    finally:
+        _crawler_state["running"] = False
+        _crawler_state["status"] = "idle"
 
 
 @app.get("/api/projects/{project_id}/chapters")

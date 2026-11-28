@@ -25,6 +25,9 @@ export type ProjectSummary = {
   diskSizeMb: number;
   sourceMode: 'internal' | 'folder';
   sourcePath?: string;
+  storagePath?: string;
+  enPath?: string;
+  faPath?: string;
   activeChapterId?: string;
   chapterName?: string;
   chapterNumber?: number;
@@ -56,12 +59,20 @@ export function ProjectManagerModal({
 
   // New Project Form State
   const [newName, setNewName] = useState('');
-  const [sourceMode, setSourceMode] = useState<'internal' | 'folder'>('folder');
+  const [sourceMode, setSourceMode] = useState<'crawler' | 'folder'>('crawler');
   const [folderPath, setFolderPath] = useState('');
   const [scanResult, setScanResult] = useState<{count: number; files: Array<{name: string}>} | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+
+  // Downloader / Crawler state
+  const [crawlerUrl, setCrawlerUrl] = useState('');
+  const [crawlerMode, setCrawlerMode] = useState<'missing' | 'all' | 'range'>('missing');
+  const [rangeFrom, setRangeFrom] = useState(1);
+  const [rangeTo, setRangeTo] = useState(1);
+  const [crawlerBusy, setCrawlerBusy] = useState(false);
+  const [crawlerProgress, setCrawlerProgress] = useState<string>('');
 
   const folderInputRef = React.useRef<HTMLInputElement | null>(null);
   const filesInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -74,6 +85,36 @@ export function ProjectManagerModal({
   const [projectChaptersMap, setProjectChaptersMap] = useState<Record<string, ChapterSummary[]>>({});
   const [chaptersLoadingId, setChaptersLoadingId] = useState<string | null>(null);
   const [newChapterModalProject, setNewChapterModalProject] = useState<{id: string; name: string} | null>(null);
+  const [copiedPathId, setCopiedPathId] = useState<string | null>(null);
+
+  const handleCopyProjectPath = async (proj: ProjectSummary) => {
+    const targetPath = proj.storagePath || proj.sourcePath || '';
+    if (!targetPath) return;
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(targetPath);
+      }
+      setCopiedPathId(proj.id);
+      setTimeout(() => setCopiedPathId(null), 2500);
+    } catch {}
+  };
+
+  const handleOpenInExplorer = async (projectId: string) => {
+    try {
+      await fetch(`/api/projects/${projectId}/open-folder`, {method: 'POST'});
+    } catch {}
+  };
+
+  const handleSyncProject = async (projectId: string) => {
+    try {
+      const res = await fetch(`/api/projects/${projectId}/sync`, {method: 'POST'});
+      if (res.ok) {
+        const data = await res.json();
+        setProjectChaptersMap(prev => ({...prev, [projectId]: data.chapters || []}));
+        await fetchProjects();
+      }
+    } catch {}
+  };
 
   const handleToggleChapters = async (projectId: string) => {
     if (expandedProjectId === projectId) {
@@ -267,16 +308,81 @@ export function ProjectManagerModal({
     setCreateBusy(true);
     setError('');
     try {
+      if (sourceMode === 'crawler') {
+        const projName = newName.trim();
+        if (!projName) {
+          throw new Error('لطفاً نام پروژه را وارد کنید.');
+        }
+        if (!crawlerUrl.trim()) {
+          throw new Error('لطفاً آدرس اینترنتی (URL) چپتر یا مانهوا را وارد کنید.');
+        }
+
+        setCrawlerBusy(true);
+        setCrawlerProgress('در حال استخراج لیست چپترها و تصاویر از وب…');
+
+        // 1. Build map
+        const mapRes = await fetch('/api/crawler/map', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            url: crawlerUrl.trim(),
+            series_name: projName,
+            max_chapters: 500,
+          }),
+        });
+        if (!mapRes.ok) {
+          const errData = await mapRes.json().catch(() => ({}));
+          throw new Error(errData.detail || 'خطا در ارتباط با سایت یا بررسی آدرس');
+        }
+        const mapData = await mapRes.json();
+
+        // 2. Start download
+        setCrawlerProgress(`شناسایی ${mapData.chaptersCount} چپتر. در حال دانلود تصاویر…`);
+        const dlRes = await fetch('/api/crawler/download', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            series_name: projName,
+            mode: crawlerMode,
+            range_from: rangeFrom,
+            range_to: rangeTo,
+          }),
+        });
+        if (!dlRes.ok) {
+          const errData = await dlRes.json().catch(() => ({}));
+          throw new Error(errData.detail || 'خطا در دانلود چپترها');
+        }
+        const dlData = await dlRes.json();
+
+        // 3. Create project pointing to the project's folder
+        const payload = {
+          name: projName,
+          source_mode: 'folder',
+          source_path: dlData.enPath || mapData.enPath,
+        };
+
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error('خطا در ثبت نهایی پروژه');
+        const proj = await res.json();
+        onSelectProject(proj.id);
+        onClose();
+        return;
+      }
+
       const hasDiskPath = folderPath.includes('/') || folderPath.includes('\\');
-      const isRealFolder = sourceMode === 'folder' && hasDiskPath && selectedFiles.length === 0;
+      const isRealFolder = hasDiskPath && selectedFiles.length === 0;
 
       const payload: {
         name: string;
         source_mode: string;
         source_path?: string;
       } = {
-        name: newName.trim() || 'پروژه جدید',
-        source_mode: isRealFolder ? 'folder' : 'internal',
+        name: newName.trim(),
+        source_mode: isRealFolder ? 'folder' : (selectedFiles.length > 0 ? 'internal' : 'folder'),
       };
       if (isRealFolder) {
         payload.source_path = folderPath.trim();
@@ -299,6 +405,8 @@ export function ProjectManagerModal({
       setError(err instanceof Error ? err.message : 'خطا در ایجاد پروژه');
     } finally {
       setCreateBusy(false);
+      setCrawlerBusy(false);
+      setCrawlerProgress('');
     }
   };
 
@@ -399,9 +507,35 @@ export function ProjectManagerModal({
                           <span>•</span>
                           <span>💾 {proj.diskSizeMb} مگابایت</span>
                         </div>
-                        {proj.sourcePath && (
-                          <div className="project-card-path" title={proj.sourcePath}>
-                            آدرس منبع: {proj.sourcePath}
+                        {(proj.storagePath || proj.sourcePath) && (
+                          <div className="project-card-path-row" style={{display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px'}}>
+                            <div className="project-card-path" title={proj.storagePath || proj.sourcePath} style={{margin: 0, flex: 1}}>
+                              مسیر پروژه: {proj.storagePath || proj.sourcePath}
+                            </div>
+                            <button
+                              type="button"
+                              className="ghost small"
+                              style={{padding: '2px 8px', fontSize: '0.75rem', whiteSpace: 'nowrap'}}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCopyProjectPath(proj);
+                              }}
+                              title="کپی آدرس پروژه برای رفتن به ویندوز اکسپلورر"
+                            >
+                              {copiedPathId === proj.id ? 'کپی شد ✓' : '📋 کپی آدرس'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost small"
+                              style={{padding: '2px 8px', fontSize: '0.75rem', whiteSpace: 'nowrap'}}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenInExplorer(proj.id);
+                              }}
+                              title="باز کردن مستقیم این پوشه در ویندوز اکسپلورر"
+                            >
+                              📂 باز کردن پوشه
+                            </button>
                           </div>
                         )}
                       </div>
@@ -424,6 +558,15 @@ export function ProjectManagerModal({
                           onClick={() => handleToggleChapters(proj.id)}
                         >
                           {expandedProjectId === proj.id ? 'بستن چپترها ▴' : `چپترها (${proj.totalChapters || 1}) ▾`}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => handleSyncProject(proj.id)}
+                          title="همگام‌سازی پوشه‌های چپترها با دیسک (en و fa)"
+                        >
+                          🔄 سینک پوشه‌ها
                         </button>
 
                         {isConfirming ? (
@@ -513,12 +656,11 @@ export function ProjectManagerModal({
           ) : (
             <form onSubmit={handleCreateProject} className="project-new-form">
               <div className="project-form-group">
-                <label htmlFor="new-project-name">نام پروژه یا عنوان چپتر:</label>
+                <label htmlFor="new-project-name">نام پروژه:</label>
                 <input
                   id="new-project-name"
                   type="text"
                   className="project-form-input"
-                  placeholder="نام پروژه (مثال: Solo Leveling - Chapter 12)"
                   value={newName}
                   onChange={e => setNewName(e.target.value)}
                   autoFocus
@@ -526,8 +668,18 @@ export function ProjectManagerModal({
               </div>
 
               <div className="project-form-group">
-                <label>نوع ورودی تصاویر:</label>
+                <label>نحوه دریافت یا اضافه کردن چپترها:</label>
                 <div className="project-mode-selector">
+                  <label className={`project-mode-pill ${sourceMode === 'crawler' ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="sourceMode"
+                      value="crawler"
+                      checked={sourceMode === 'crawler'}
+                      onChange={() => setSourceMode('crawler')}
+                    />
+                    🌐 دانلود مستقیم چپترها از آدرس اینترنتی (دانلودر هوشمند)
+                  </label>
                   <label className={`project-mode-pill ${sourceMode === 'folder' ? 'selected' : ''}`}>
                     <input
                       type="radio"
@@ -536,20 +688,85 @@ export function ProjectManagerModal({
                       checked={sourceMode === 'folder'}
                       onChange={() => setSourceMode('folder')}
                     />
-                    📂 معرفی پوشه از روی سیستم (پیشنهادی برای حجم‌های بالا)
-                  </label>
-                  <label className={`project-mode-pill ${sourceMode === 'internal' ? 'selected' : ''}`}>
-                    <input
-                      type="radio"
-                      name="sourceMode"
-                      value="internal"
-                      checked={sourceMode === 'internal'}
-                      onChange={() => setSourceMode('internal')}
-                    />
-                    📦 ایجاد پروژه و درگ و دراپ فایل‌ها داخل برنامه
+                    📂 معرفی پوشه دستی / قرار دادن فایل‌ها داخل برنامه
                   </label>
                 </div>
               </div>
+
+              {sourceMode === 'crawler' && (
+                <div className="project-crawler-box">
+                  <div className="project-form-group" style={{gap: '4px'}}>
+                    <label htmlFor="crawler-url-input">آدرس صفحه یا چپتر مانهوا (URL):</label>
+                    <input
+                      id="crawler-url-input"
+                      type="url"
+                      dir="ltr"
+                      className="project-form-input"
+                      placeholder="https://vortexscans.org/series/shadow-slave/chapter-1"
+                      value={crawlerUrl}
+                      onChange={e => setCrawlerUrl(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="project-crawler-options">
+                    <span>محدوده دانلود:</span>
+                    <label>
+                      <input
+                        type="radio"
+                        name="crawlerMode"
+                        checked={crawlerMode === 'missing'}
+                        onChange={() => setCrawlerMode('missing')}
+                      />
+                      فقط چپترهای جدید (دانلود نشده)
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="crawlerMode"
+                        checked={crawlerMode === 'all'}
+                        onChange={() => setCrawlerMode('all')}
+                      />
+                      تمام چپترها
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="crawlerMode"
+                        checked={crawlerMode === 'range'}
+                        onChange={() => setCrawlerMode('range')}
+                      />
+                      محدوده مشخص
+                    </label>
+
+                    {crawlerMode === 'range' && (
+                      <div className="project-range-inputs">
+                        <span>از چپتر</span>
+                        <input
+                          type="number"
+                          min={1}
+                          className="project-form-input"
+                          value={rangeFrom}
+                          onChange={e => setRangeFrom(Math.max(1, parseInt(e.target.value) || 1))}
+                        />
+                        <span>تا</span>
+                        <input
+                          type="number"
+                          min={1}
+                          className="project-form-input"
+                          value={rangeTo}
+                          onChange={e => setRangeTo(Math.max(1, parseInt(e.target.value) || 1))}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {crawlerProgress && (
+                    <div className="project-crawler-progress">
+                      ⏳ {crawlerProgress}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <input
                 ref={folderInputRef}
@@ -635,15 +852,18 @@ export function ProjectManagerModal({
               )}
 
               <div className="project-form-actions">
-                {(sourceMode === 'internal' || (sourceMode === 'folder' && scanResult && scanResult.count > 0)) && (
-                  <button
-                    type="submit"
-                    className="primary"
-                    disabled={createBusy || (sourceMode === 'folder' && (!scanResult || scanResult.count === 0))}
-                  >
-                    {createBusy ? 'در حال ایجاد…' : '✨ ایجاد و شروع پروژه'}
-                  </button>
-                )}
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={
+                    createBusy ||
+                    crawlerBusy ||
+                    !newName.trim() ||
+                    (sourceMode === 'crawler' && !crawlerUrl.trim())
+                  }
+                >
+                  {createBusy || crawlerBusy ? 'در حال ایجاد پروژه…' : (sourceMode === 'crawler' ? '🚀 شروع دانلود و ایجاد پروژه' : '✨ ایجاد و شروع پروژه')}
+                </button>
                 <button type="button" className="ghost" onClick={() => setTab('recent')}>
                   انصراف
                 </button>

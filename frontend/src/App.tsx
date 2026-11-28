@@ -1078,13 +1078,7 @@ export function App() {
   });
 
   const [projectModalOpen, setProjectModalOpen] = useState(false);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('t4-active-project-id');
-    } catch {
-      return null;
-    }
-  });
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
   const [initialBatchFiles, setInitialBatchFiles] = useState<File[]>([]);
 
@@ -1254,9 +1248,13 @@ export function App() {
   const resetApp = async () => {
     if (batchOpen ? batchBusy : (busy || loadingData)) return;
     if (batchOpen) {
+      setActiveProjectId(null);
+      try {
+        localStorage.removeItem('t4-active-project-id');
+      } catch {}
       setBatchResetSignal(s => s + 1);
-      setMessage('پردازش دسته‌ای ریست شد.');
-      await alertDialog('ریست شد', 'پردازش دسته‌ای ریست شد و همهٔ فایل‌ها، قطعات و متن‌های استخراج‌شده پاک شدند.');
+      setMessage('وضعیت ذخیره شد و به صفحهٔ اول پروژه‌ها بازگشتید.');
+      await alertDialog('بازگشت به ابتدا', 'اطلاعات در پروژه ذخیره شد و به صفحهٔ انتخاب یا ایجاد پروژه بازگشتید.');
     } else {
       const hasAnyJobs = previousJobs.length > 0 || !!job;
       if (hasAnyJobs) {
