@@ -339,20 +339,7 @@ T4Translate.exe --smoke-test
 
 ### ساخت بسته در CI
 
-`.github/workflows/ci.yml` روی هر push تست‌ها را اجرا و بستهٔ PyInstaller را می‌سازد و
-«تست دود» را روی همان exe اجرا می‌کند (سرور، رابط، بارگذاری مدل OCR، پیدا شدن فونت‌ها و
-رندر یک متن فارسی). با تگ `v*` یا اجرای دستی workflow، همان بسته ZIP و به‌صورت Release
-منتشر می‌شود. پیش از تگ زدن، نسخه را با یک فرمان در همهٔ محل‌ها بالا ببرید:
-
-```bash
-python packaging/bump_version.py 0.1.37
-```
-
-این اسکریپت `version.json`، `frontend/package.json`، `frontend/package-lock.json`، `backend/pyproject.toml` و همین عدد نسخه در README را با هم به‌روز می‌کند؛ `backend/tests/test_version_consistency.py` هم‌خوانی را کنترل می‌کند. بعد تغییرها را کامیت و تگ هم‌نام (`vX.Y.Z`) بزنید تا گام CI «Check release tag matches version.json» بیلد را متوقف نکند:
-
-```bash
-git tag -a v0.1.37 -m "..." && git push origin refs/tags/v0.1.37
-```
+`.github/workflows/ci.yml` روی هر push تست‌ها را اجرا و بستهٔ PyInstaller را با «تست دود» می‌سازد؛ با تگ `v*` یا اجرای دستی، همان بسته به‌صورت Release منتشر می‌شود. نسخهٔ مخزن همیشه `X.Y.Z` است و bump، تست، کامیت و تگ در [`docs/release.md`](docs/release.md) گام‌به‌گام آمده‌اند. اجرای آزمایشی با ورودی `dry_run` بیلد را می‌سازد ولی ریلیزی منتشر نمی‌کند.
 
 ## زیرساخت لازم (رم و CPU)
 
