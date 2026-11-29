@@ -498,7 +498,7 @@ export function ProjectManagerModal({
                           </span>
                         </div>
                         <div className="project-card-meta">
-                          <span>{proj.chapterName ? `چپتر فعلی: ${chapterLabel({chapterNumber: proj.chapterNumber, name: proj.chapterName})}` : (STEP_LABELS[proj.step] || `مرحله ${proj.step}`)}</span>
+                          <span>{proj.chapterName ? chapterLabel({chapterNumber: proj.chapterNumber, name: proj.chapterName}) : (STEP_LABELS[proj.step] || `مرحله ${proj.step}`)}</span>
                           <span>•</span>
                           <span>
                             {proj.totalPages > 0

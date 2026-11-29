@@ -1116,8 +1116,9 @@ export function BatchPanel({
   useEffect(() => {
     if (!activeProjectId) return;
     if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
+    // ذخیرهٔ خودکار بی‌صداست: فقط ذخیرهٔ دستی («ذخیره کار») نشان «ذخیره شد» می‌دهد،
+    // وگرنه صرفِ ورود به مرحلهٔ ۴ یا جابه‌جایی مرحله‌ها پیام ذخیره نشان می‌داد.
     saveTimeoutRef.current = window.setTimeout(async () => {
-      setSaveStatus('saving');
       try {
         await fetch(`/api/projects/${activeProjectId}/save-state`, {
           method: 'POST',
@@ -1129,11 +1130,7 @@ export function BatchPanel({
             outFiles,
           }),
         });
-        setSaveStatus('saved');
-        window.setTimeout(() => setSaveStatus(''), 2000);
-      } catch {
-        setSaveStatus('');
-      }
+      } catch {}
     }, 800);
     return () => {
       if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
@@ -2794,9 +2791,21 @@ export function BatchPanel({
 
             {/* فهرست پروژه‌های موجود */}
             <div>
-              <h4 style={{margin: '14px 0 8px', color: '#cbd5e1', fontSize: '0.92rem'}}>
-                📋 پروژه‌های موجود ({projectList.length}):
-              </h4>
+              <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '14px 0 8px'}}>
+                <h4 style={{margin: 0, color: '#cbd5e1', fontSize: '0.92rem'}}>
+                  📋 پروژه‌های موجود ({projectList.length}):
+                </h4>
+                {onOpenProjectManager && (
+                  <button
+                    type="button"
+                    className="ghost small"
+                    onClick={onOpenProjectManager}
+                    title="باز کردن پنل مدیریت پروژه‌ها: ساخت، چپترها و مسیرها"
+                  >
+                    🗂️ مدیریت پروژه‌ها
+                  </button>
+                )}
+              </div>
               {projectListLoading ? (
                 <div style={{color: '#94a3b8', fontSize: '0.85rem'}}>در حال دریافت پروژه‌ها…</div>
               ) : projectList.length === 0 ? (
