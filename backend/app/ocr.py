@@ -37,8 +37,8 @@ MAX_LINE_WIDTH = 2400     # پهنای هدفِ پس از بزرگ‌نمایی�
 RETRY_CONFIDENCE = 0.80   # زیر این مقدار، نسخهٔ خاکستریِ متعادل‌شده هم امتحان می‌شود
 FLIP_CONFIDENCE = 0.55    # زیر این مقدار، تکه ۱۸۰ درجه چرخانده و دوباره خوانده می‌شود
 VERTICAL_ASPECT = 2.0     # کادر بلند و باریک (ارتفاع ≥ ۲ عرض) احتمالاً متن ۹۰ درجه است
-VERTICAL_REREAD_PAD = 0.15     # گشودن دو سرِ کادر عمودی پیش از بازخوانی از صفحهٔ کامل
-VERTICAL_REREAD_MAX_PAD = 96   # سقف گشودن (پیکسل) تا همسایه‌ها وارد برش نشوند
+VERTICAL_REREAD_PAD = 0.10     # گشودن دو سرِ کادر عمودی پیش از بازخوانی از صفحهٔ کامل
+VERTICAL_REREAD_MAX_PAD = 56   # سقف گشودن (پیکسل) تا کادر بی‌دلیل بزرگ نشود
 
 # گزارش پیشرفت: (کسر ۰ تا ۱، نام مرحله)
 ProgressReporter = Callable[[float, str], None]
@@ -1236,7 +1236,7 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
         width, height = x1 - x0, y1 - y0
         if width <= 0 or height < VERTICAL_ASPECT * width:
             continue
-        pad = min(VERTICAL_REREAD_MAX_PAD, max(24.0, VERTICAL_REREAD_PAD * height))
+        pad = min(VERTICAL_REREAD_MAX_PAD, max(16.0, VERTICAL_REREAD_PAD * height))
         ny0 = max(0.0, y0 - pad)
         ny1 = min(page_h, y1 + pad)
         if ny1 - ny0 <= height:
@@ -1254,11 +1254,10 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
                 break
         if blocked:
             continue
-        # عرض کادر گاهی از خودِ متن پهن‌تر است (کادر ادغام‌شده یا خطِ کنارِ تصویر) و
-        # همان چند پیکسل اضافی، نویسهٔ آخر را خراب می‌کند؛ چند برشِ باریک‌تر هم امتحان
-        # می‌شود و کامل‌ترین خواندن برنده است.
+        # کادرِ ادغام‌شده گاهی چند پیکسل از خودِ متن پهن‌تر است و همان اضافه، نویسهٔ
+        # آخر را خراب می‌کند؛ فقط دو برش امتحان می‌شود: کامل، و ۵٪ باریک‌تر از دو طرف.
         best = None
-        for inset in (0.0, 0.05, 0.10, 0.20):
+        for inset in (0.0, 0.05):
             dx = round(width * inset)
             cx0, cx1 = x0 + dx, x1 - dx
             if cx1 - cx0 < 24:
@@ -1269,13 +1268,7 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
             except Exception:  # noqa: BLE001 - بازخوانی جایگزین نباید صفحه را از کار بیندازد
                 diagnostics.log_exception("ocr.vertical.pad.reread.failed")
                 continue
-            if not found:
-                continue
-            # امتیاز: اطمینان، به‌اضافهٔ تأثیری کوچک برای متنِ بلندتر؛ فقط طول معیار
-            # باشد، برشِ زیادی باریک با یک نویسهٔ الکی جلوی برشِ درست را می‌گیرد.
-            def score(item):
-                return item[1] + 0.01 * len(item[0])
-            if best is None or score(found) > score(best):
+            if found and (best is None or (len(found[0]), found[1]) > (len(best[0]), best[1])):
                 best = found
         if best is None:
             continue
