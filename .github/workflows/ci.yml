@@ -19,7 +19,9 @@ permissions:
 
 env:
   # ساخت ریلیز فقط برای تگ یا اجرای دستی، و نه در اجرای آزمایشی (dry_run).
-  RELEASE: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && !inputs.dry_run }}
+  # تگ‌های نامزد انتشار (`vX.Y.Z-rcN`) عمداً ریلیز نمی‌سازند تا مسیر تگ/بیلد
+  # بدون انتشار واقعی تمرین شود.
+  RELEASE: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && !inputs.dry_run && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) }}
 
 jobs:
   windows:

@@ -1,6 +1,7 @@
 """بررسی هم‌خوانی تگ انتشار با نسخهٔ version.json.
 
     python packaging/check_tag.py v0.1.37
+    python packaging/check_tag.py v0.1.37-rc.1
 """
 import json
 import re
@@ -8,7 +9,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SEMVER = re.compile(r"\d+\.\d+\.\d+")
+# تگ پایدار `vX.Y.Z` و نامزد انتشار `vX.Y.Z-rcN` هر دو پذیرفته می‌شوند؛
+# در نامزد انتشار فقط بخش عددی باید با version.json یکی باشد.
+TAG = re.compile(r"v?(?P<version>\d+\.\d+\.\d+)(?:-rc\.?\d+)?")
+FORMAT_HINT = "vX.Y.Z یا vX.Y.Z-rcN"
 
 
 def check(root: Path, tag: str) -> str:
@@ -17,12 +21,14 @@ def check(root: Path, tag: str) -> str:
     if not version_path.is_file():
         raise SystemExit(f"version.json پیدا نشد: {version_path}")
 
-    tag_version = tag[1:] if tag.startswith("v") else tag
-    if not SEMVER.fullmatch(tag_version):
+    matched = TAG.fullmatch(tag)
+    if not matched:
         raise SystemExit(
-            f"تگ {tag} قالب vX.Y.Z ندارد؛ نام تگ باید مثل v0.1.37 باشد."
+            f"تگ {tag} قالب {FORMAT_HINT} ندارد؛ نام تگ باید مثل v0.1.37 یا "
+            "v0.1.37-rc.1 باشد."
         )
 
+    tag_version = matched.group("version")
     repo_version = json.loads(version_path.read_text(encoding="utf-8")).get("version", "")
     if tag_version != repo_version:
         raise SystemExit(

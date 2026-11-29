@@ -39,10 +39,32 @@ def test_mismatching_tag_reports_both_versions(tmp_path):
     assert "9.8.7" in message
 
 
+def test_release_candidate_tag_returns_its_version(tmp_path):
+    module = _load()
+    assert module.check(_root(tmp_path), "v9.8.7-rc.1") == "9.8.7"
+
+
+def test_release_candidate_tag_reports_mismatch(tmp_path):
+    module = _load()
+    with pytest.raises(SystemExit) as error:
+        module.check(_root(tmp_path), "v9.8.6-rc.1")
+    message = str(error.value)
+    assert "v9.8.6-rc.1" in message
+    assert "9.8.7" in message
+
+
 def test_tag_without_semver_is_rejected(tmp_path):
     module = _load()
     with pytest.raises(SystemExit) as error:
         module.check(_root(tmp_path), "vfoo")
+    assert "vX.Y.Z" in str(error.value)
+
+
+@pytest.mark.parametrize("tag", ["v9.8.7-rc", "v9.8.7-beta.1", "v9.8-rc.1", "9.8.7.1"])
+def test_malformed_release_candidate_tag_is_rejected(tmp_path, tag):
+    module = _load()
+    with pytest.raises(SystemExit) as error:
+        module.check(_root(tmp_path), tag)
     assert "vX.Y.Z" in str(error.value)
 
 
