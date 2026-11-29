@@ -1,0 +1,70 @@
+"""آزمون اسکریپت bump نسخه روی یک کپی موقت از فایل‌های نسخه."""
+import importlib.util
+import json
+import re
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "packaging" / "bump_version.py"
+FILES = (
+    "version.json",
+    "README.md",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "backend/pyproject.toml",
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("bump_version", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def _copy(root: Path) -> Path:
+    """کپی فایل‌های واقعی تا تست به قالب فعلی مخزن وابسته بماند."""
+    for relative in FILES:
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO / relative).read_bytes())
+    return root
+
+
+def _readme_version(root: Path) -> str:
+    text = (root / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"`version\.json`[^\n]*?`(\d+\.\d+\.\d+)`", text)
+    assert match, "بند نسخه در README کپی‌شده پیدا نشد"
+    return match.group(1)
+
+
+def test_bump_updates_every_version_location_in_a_copy(tmp_path):
+    root = _copy(tmp_path)
+    module = _load()
+    old = json.loads((root / "version.json").read_text(encoding="utf-8"))["version"]
+    assert module.bump(root, "9.8.7") == old
+
+    info = json.loads((root / "version.json").read_text(encoding="utf-8"))
+    package = json.loads((root / "frontend/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((root / "frontend/package-lock.json").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((root / "backend/pyproject.toml").read_text(encoding="utf-8"))
+
+    assert info["version"] == "9.8.7"
+    assert info["tag"] == "v9.8.7"
+    assert package["version"] == "9.8.7"
+    assert lock["version"] == "9.8.7"
+    assert lock["packages"][""]["version"] == "9.8.7"
+    assert pyproject["project"]["version"] == "9.8.7"
+    assert _readme_version(root) == "9.8.7"
+
+
+def test_bump_to_the_current_version_changes_nothing(tmp_path):
+    root = _copy(tmp_path)
+    before = {relative: (root / relative).read_bytes() for relative in FILES}
+    module = _load()
+    current = json.loads((root / "version.json").read_text(encoding="utf-8"))["version"]
+
+    assert module.bump(root, current) == current
+    assert {relative: (root / relative).read_bytes() for relative in FILES} == before
