@@ -320,7 +320,7 @@ npm run dev
 
 ## دانلود نسخهٔ ویندوز (exe بدون نصب)
 
-آخرین بستهٔ آماده از صفحهٔ [Releases](https://github.com/TnixMrrMohi/T-4-Translate/releases/latest) در دسترس است؛ نام فایل به شکل `T4Translate-<tag>-windows-x64.zip` است (نسخهٔ ثبت‌شده در `version.json` این مخزن: `0.1.36`).
+آخرین بستهٔ آماده از صفحهٔ [Releases](https://github.com/TnixMrrMohi/T-4-Translate/releases/latest) در دسترس است؛ نام فایل به شکل `T4Translate-<tag>-windows-x64.zip` است (نسخهٔ ثبت‌شده در `version.json` این مخزن: `0.1.37`).
 
 ۱. ZIP را دانلود و **کامل** از حالت فشرده خارج کنید (فقط exe را جدا نکنید؛ مدل OCR و
    فونت‌ها و رابط داخل همین پوشه‌اند).
