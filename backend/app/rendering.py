@@ -519,6 +519,18 @@ def plan_blocks(image: Image.Image, blocks: list, translations: dict,
         box_height = bottom_b - top_b
         if box_width < 8 or box_height < 8:
             continue
+        # چرخش: تنظیم دستی مقدم است؛ وگرنه چرخشی که OCR از متن عمودی تشخیص داده.
+        rotation = override.get("rotation")
+        rotation = float(rotation) if isinstance(rotation, (int, float)) else 0.0
+        if not rotation:
+            block_rotation = block.get("rotation")
+            if isinstance(block_rotation, (int, float)) and abs(block_rotation) >= 45:
+                rotation = float(block_rotation)
+        # متن چرخیده روی لایهٔ افقی کشیده و بعد چرخانده می‌شود؛ پس اندازه‌گیری
+        # باید با ابعاد جابه‌جاشده انجام شود وگرنه فونت برای کادر باریک خیلی ریز می‌شود.
+        fit_width, fit_height = box_width, box_height
+        if abs(rotation) >= 45:
+            fit_width, fit_height = box_height, box_width
         cap = source_cap
         if has_bubble_area and kind != "outside":
             # اندازهٔ هدف با ابعاد واقعی بالن متناسب است، نه با پیکسل‌های متن اصلی.
@@ -526,28 +538,28 @@ def plan_blocks(image: Image.Image, blocks: list, translations: dict,
             # محدودیت ارتفاعی هم چند خط را داخل بالن نگه می‌دارد. متن بلندتر با
             # wrap_text در خط‌های کلمه‌ای می‌شکند و _fit اندازه را دقیق جا می‌کند.
             bubble_cap = min(MAX_FONT_SIZE,
-                             box_height * BUBBLE_FONT_HEIGHT_RATIO,
-                             box_width * BUBBLE_FONT_WIDTH_RATIO)
+                             fit_height * BUBBLE_FONT_HEIGHT_RATIO,
+                             fit_width * BUBBLE_FONT_WIDTH_RATIO)
             cap = max(source_cap, bubble_cap)
         if path and not font_supports(path, shape_text(text)):
             diagnostics.log_event("rendering.font.fallback", font=Path(path).name,
                                   reason="missing_rendered_glyphs", raqm=has_raqm())
             path = None
-        padding = max(1, int(min(box_width, box_height) * PADDING_RATIO))
+        padding = max(1, int(min(fit_width, fit_height) * PADDING_RATIO))
         wanted = override.get("size")
         if isinstance(wanted, (int, float)) and not isinstance(wanted, bool) and wanted > 0:
             font = _font(max(MIN_FONT_SIZE, int(round(float(wanted)))), path)
-            wrapped = wrap_text(text, font, max(8.0, box_width - 2 * padding))
+            wrapped = wrap_text(text, font, max(8.0, fit_width - 2 * padding))
         else:
-            font, wrapped = _fit(text, box_width - 2 * padding,
-                                 box_height - 2 * padding, path, cap)
+            font, wrapped = _fit(text, fit_width - 2 * padding,
+                                 fit_height - 2 * padding, path, cap)
             if font and kind not in ("outside", "promo"):
                 # داخل بالن‌ها پیش‌فرض ۵ واحد کوچک‌تر نوشته می‌شود (اندازهٔ دستی دست‌نخورده می‌ماند)؛
                 # برای قلم‌های ریز حداکثر ۲۰٪، تا متن ناخوانا نشود.
                 smaller = int(font.size) - min(BUBBLE_SIZE_REDUCTION, int(round(font.size * 0.2)))
                 if MIN_FONT_SIZE <= smaller < int(font.size):
                     font = _font(smaller, path)
-                    wrapped = wrap_text(text, font, max(8.0, box_width - 2 * padding))
+                    wrapped = wrap_text(text, font, max(8.0, fit_width - 2 * padding))
         if not font or not wrapped:
             continue
         center_x = (left_b + right_b) / 2
@@ -556,8 +568,6 @@ def plan_blocks(image: Image.Image, blocks: list, translations: dict,
             center_x = float(override["x"])
         if isinstance(override.get("y"), (int, float)):
             center_y = float(override["y"])
-        rotation = override.get("rotation")
-        rotation = float(rotation) if isinstance(rotation, (int, float)) else 0.0
         contrast = _contrast_color(image, (int(left_b), int(top_b),
                                            int(right_b), int(bottom_b)))
         chosen_color = override.get("color")

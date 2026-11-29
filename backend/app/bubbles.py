@@ -1112,9 +1112,26 @@ def _block(numbers: list[int], by_number: dict, kind: str, bbox: list, fill: flo
     درمی‌آمد.
     """
     meta = BUBBLE_TYPES.get(kind, BUBBLE_TYPES["unknown"])
-    ordered = sorted(numbers, key=lambda number: (
-        (_line_box(by_number[number]) or (0, 0, 0, 0))[0],
-        (_line_box(by_number[number]) or (0, 0, 0, 0))[2]))
+
+    def _rotation_of(number: int) -> float:
+        line = by_number.get(number)
+        try:
+            return float(line.get("rotation") or 0) if isinstance(line, dict) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    # متن عمودی (۹۰ درجه): اگر بیشتر خطوطِ بلوک چرخیده‌اند، کل بلوک چرخیده است؛
+    # ترتیب خواندنش هم از بالا به پایین است، نه چپ به راست.
+    turned = [value for value in (_rotation_of(number) for number in numbers) if abs(value) >= 45]
+    rotation = turned[0] if turned and len(turned) * 2 >= len(numbers) else 0.0
+    if rotation:
+        ordered = sorted(numbers, key=lambda number: (
+            (_line_box(by_number[number]) or (0, 0, 0, 0))[1],
+            (_line_box(by_number[number]) or (0, 0, 0, 0))[0]))
+    else:
+        ordered = sorted(numbers, key=lambda number: (
+            (_line_box(by_number[number]) or (0, 0, 0, 0))[0],
+            (_line_box(by_number[number]) or (0, 0, 0, 0))[2]))
     boxes = [box for box in (_line_box(by_number[number]) for number in ordered) if box]
     box = []
     shape_box = []
@@ -1152,7 +1169,7 @@ def _block(numbers: list[int], by_number: dict, kind: str, bbox: list, fill: flo
                 and (shape_width * shape_height) / text_area <= AREA_MAX_RATIO):
             area = [round(value) for value in shape_box]
     text = " ".join(str(by_number[number].get("text", "")).strip() for number in ordered).strip()
-    return {
+    block = {
         "lines": ordered,
         "text": text,
         "kind": kind,
@@ -1165,6 +1182,10 @@ def _block(numbers: list[int], by_number: dict, kind: str, bbox: list, fill: flo
         # نسبت مساحت شکل به کادرش؛ برای شکل‌های دندانه‌دار متن باید جمع‌تر بنشیند.
         "fill": fill,
     }
+    if rotation:
+        # چرخش متن اصلی؛ متن فارسی هم باید همان‌طور (عمودی) درج شود.
+        block["rotation"] = rotation
+    return block
 
 
 def blocks(document: dict, lines: list) -> list[dict]:

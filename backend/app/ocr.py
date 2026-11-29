@@ -36,6 +36,7 @@ MAX_LINE_SCALE = 4.0      # بزرگ‌تر از این، متن ریز بی‌�
 MAX_LINE_WIDTH = 2400     # پهنای هدفِ پس از بزرگ‌نمایی؛ تکهٔ طبیعیِ پهن کوچک نمی‌شود
 RETRY_CONFIDENCE = 0.80   # زیر این مقدار، نسخهٔ خاکستریِ متعادل‌شده هم امتحان می‌شود
 FLIP_CONFIDENCE = 0.55    # زیر این مقدار، تکه ۱۸۰ درجه چرخانده و دوباره خوانده می‌شود
+VERTICAL_ASPECT = 2.0     # کادر بلند و باریک (ارتفاع ≥ ۲ عرض) احتمالاً متن ۹۰ درجه است
 
 # گزارش پیشرفت: (کسر ۰ تا ۱، نام مرحله)
 ProgressReporter = Callable[[float, str], None]
@@ -409,7 +410,13 @@ def _stable_crop_variants(crop):
 
 
 def _read_line(engine, image, quad, other_quads: list | None = None):
-    """خواندن یک خط؛ اگر نتیجه ضعیف بود، نسخهٔ تعادل‌یافته و برگردانده هم امتحان می‌شود."""
+    """خواندن یک خط: (متن، اطمینان، چرخش).
+
+    اگر نتیجهٔ مستقیم ضعیف بود، نسخهٔ تعادل‌یافته و برگردانده (۱۸۰ درجه) هم امتحان
+    می‌شود. کادرِ بلند و باریک هم نشانهٔ متنِ ۹۰ درجه است: موتور بازشناسی فقط متن
+    افقی را می‌خواند، پس تکه یک‌بار ۹۰ درجه چپ و یک‌بار راست می‌چرخد و اگر خواندنش
+    بهتر شد، همان چرخش برای درج فارسی هم نگه داشته می‌شود.
+    """
     crop = _line_crop(image, quad, other_quads=other_quads)
     if crop is None:
         return None
@@ -419,13 +426,28 @@ def _read_line(engine, image, quad, other_quads: list | None = None):
         if found and (best is None or found[1] > best[1]):
             best = found
         if best and best[1] >= RETRY_CONFIDENCE:
-            return best
+            break
     if best is None or best[1] < FLIP_CONFIDENCE:
         # متن وارونه/چرخیده؛ چرخش ۱۸۰ درجه گاهی تنها راه خواندن است.
         flipped = _recognize_crop(engine, np.ascontiguousarray(crop[::-1, ::-1]))
         if flipped and (best is None or flipped[1] > best[1]):
             best = flipped
-    return best
+    rotation = 0.0
+    height, width = crop.shape[:2]
+    if height >= width * VERTICAL_ASPECT:
+        for angle, turns in ((90.0, 1), (-90.0, 3)):
+            turned = _recognize_crop(engine, np.ascontiguousarray(np.rot90(crop, turns)))
+            if not turned or turned[1] < RETRY_CONFIDENCE:
+                continue
+            # اگر خواندنِ چرخیده متن بهتری داد همان را نگه می‌داریم؛ وگرنه فقط
+            # جهتِ چرخش را برای درج فارسی نگه می‌داریم و متنِ قبلی می‌ماند.
+            if best is None or _prefer_reread((best[0], best[1]), turned):
+                best = turned
+            rotation = angle
+            break
+    if best is None:
+        return None
+    return best[0], best[1], rotation
 
 
 def _prefer_reread(batch: tuple[str, float], reread: tuple[str, float]) -> bool:
@@ -486,9 +508,10 @@ def _reread(lines: list, image, on_progress=None) -> list:
         text = str(item[1]) if len(item) > 1 and item[1] is not None else ''
         confidence = float(item[2]) if len(item) > 2 and item[2] is not None else 0.0
         better = _read_line(engine, image, quad, other_quads=all_quads)
-        if better and _prefer_reread((text, confidence), better):
-            text, confidence = better
-        result.append((quad, text, confidence))
+        rotation = 0.0
+        if better and _prefer_reread((text, confidence), better[:2]):
+            text, confidence, rotation = better
+        result.append((quad, text, confidence, rotation))
         line_ms = (time.perf_counter() - line_started) * 1000
         if on_progress:
             on_progress(index / max(1, total), 'ocr_read')
@@ -1066,13 +1089,23 @@ def _read(image, on_progress=None) -> list:
 
 
 def _shift(raw, offset: int) -> list[dict]:
+    """خطوط خامِ هر نوار را به دیکشنری با کادر مطلق صفحه تبدیل می‌کند.
+
+    خط می‌تواند سه‌تایی (کادر، متن، اطمینان) یا چهارتایی با چرخش (۹۰ درجه برای
+    متن عمودی) باشد؛ نبودِ چرخش یعنی صفر.
+    """
     result = []
-    for quad, text, confidence in raw:
-        result.append({
+    for item in raw:
+        quad, text, confidence = item[0], item[1], item[2]
+        line = {
             'text': text,
             'confidence': float(confidence),
             'quad': [[float(x), float(y) + offset] for x, y in quad],
-        })
+        }
+        rotation = float(item[3]) if len(item) > 3 and item[3] else 0.0
+        if rotation:
+            line['rotation'] = rotation
+        result.append(line)
     return result
 
 

@@ -290,3 +290,37 @@ def test_merge_horizontal_lines():
     assert len(not_merged) == 2
 
 
+
+def test_shift_keeps_vertical_rotation():
+    """خط چهارتاییِ متن عمودی چرخشش را تا دیکشنری خط نگه می‌دارد؛ خط افقی چرخش ندارد."""
+    quad = [[0, 0], [10, 0], [10, 100], [0, 100]]
+    shifted = ocr._shift([(quad, 'ZOMBIE', 0.9, 90.0), (quad, 'HELLO', 0.9)], 0)
+    assert shifted[0]['rotation'] == 90.0
+    assert 'rotation' not in shifted[1]
+    assert shifted[0]['quad'][0][1] == 0.0
+
+def test_line_reread_detects_rotated_text(monkeypatch):
+    """کادر بلند و باریکِ متن ۹۰ درجه: بازخوانی باید چرخش را تشخیص دهد و متن را درست برگرداند."""
+    import numpy as np
+
+    class TurnedEngine:
+        """متن فقط وقتی خوانده می‌شود که افقی باشد؛ کادر عمودی را دست‌نیافتنی می‌کند."""
+
+        def text_rec(self, crops):
+            crop = crops[0]
+            # قالب خروجی RapidOCR: ([ (متن، اطمینان)، … ], زمان)
+            if crop.shape[0] > crop.shape[1]:
+                return ([("BIEKING LY.", 0.95)], 0.0)
+            return ([("ZOMBIE KING LV. 2", 0.97)], 0.0)
+
+    tall_crop = np.zeros((420, 96, 3), dtype=np.uint8)
+    monkeypatch.setattr(ocr, "_line_crop", lambda *args, **kwargs: tall_crop)
+
+    text, confidence, rotation = ocr._read_line(
+        TurnedEngine(), np.zeros((10, 10, 3), np.uint8),
+        [[0.0, 0.0], [10.0, 0.0], [10.0, 100.0], [0.0, 100.0]],
+    )
+
+    assert text == "ZOMBIE KING LV. 2"
+    assert confidence >= 0.9
+    assert rotation == 90.0
