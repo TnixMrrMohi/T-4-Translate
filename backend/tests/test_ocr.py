@@ -350,16 +350,17 @@ def test_vertical_reread_opens_the_box_and_keeps_the_digit(monkeypatch):
     monkeypatch.setattr(ocr, "_load_bgr", lambda path: np.zeros((400, 120, 3), np.uint8))
     monkeypatch.setattr(ocr, "_engine", lambda: object())
 
-    def fake_read_line(engine, image, quad, other_quads=None):
-        height = quad[2][1] - quad[0][1]
-        if height > 200:          # فقط برشِ گشوده‌شده «۲» را می‌بیند
-            return "ZOMBIE KING LV. 2", 0.93, 90.0
-        return "ZOMBIE KING LY", 0.91, 90.0
+    seen = {}
 
-    monkeypatch.setattr(ocr, "_read_line", fake_read_line)
+    def fake_region(engine, image, x0, x1, y0, y1):
+        seen["height"] = y1 - y0
+        return "ZOMBIE KING LV. 2", 0.93, [[x0, y0 + 10], [x1, y0 + 10], [x1, y1 - 10], [x0, y1 - 10]]
+
+    monkeypatch.setattr(ocr, "_read_vertical_region", fake_region)
     quad = [[100, 60], [200, 60], [200, 360], [100, 360]]
     lines = [{"quad": quad, "text": "ZOMBIE KING LY", "confidence": 0.91, "rotation": 90.0}]
     out = ocr._reread_vertical_lines(lines, "unused.webp")
+    assert seen["height"] > 300          # ناحیهٔ خواندن گشوده می‌شود
     assert out[0]["text"] == "ZOMBIE KING LV. 2"
     assert out[0]["rotation"] == 90.0
     assert out[0]["quad"][2][1] > quad[2][1]   # کادر تا نویسهٔ خوانده‌شده باز می‌شود
@@ -372,7 +373,7 @@ def test_vertical_reread_leaves_neighbouring_text_alone(monkeypatch):
     monkeypatch.setattr(ocr, "_load_bgr", lambda path: np.zeros((400, 120, 3), np.uint8))
     monkeypatch.setattr(ocr, "_engine", lambda: object())
     calls = []
-    monkeypatch.setattr(ocr, "_read_line", lambda *a, **k: calls.append(1) or None)
+    monkeypatch.setattr(ocr, "_read_vertical_region", lambda *a, **k: calls.append(1) or None)
     lines = [
         {"quad": [[100, 70], [200, 70], [200, 370], [100, 370]], "text": "A", "confidence": 0.9},
         {"quad": [[100, 0], [200, 0], [200, 50], [100, 50]], "text": "B", "confidence": 0.9},

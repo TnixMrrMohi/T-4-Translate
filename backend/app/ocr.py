@@ -37,8 +37,10 @@ MAX_LINE_WIDTH = 2400     # پهنای هدفِ پس از بزرگ‌نمایی�
 RETRY_CONFIDENCE = 0.80   # زیر این مقدار، نسخهٔ خاکستریِ متعادل‌شده هم امتحان می‌شود
 FLIP_CONFIDENCE = 0.55    # زیر این مقدار، تکه ۱۸۰ درجه چرخانده و دوباره خوانده می‌شود
 VERTICAL_ASPECT = 2.0     # کادر بلند و باریک (ارتفاع ≥ ۲ عرض) احتمالاً متن ۹۰ درجه است
-VERTICAL_REREAD_PAD = 0.10     # گشودن دو سرِ کادر عمودی پیش از بازخوانی از صفحهٔ کامل
-VERTICAL_REREAD_MAX_PAD = 56   # سقف گشودن (پیکسل) تا کادر بی‌دلیل بزرگ نشود
+VERTICAL_READ_PAD = 0.18       # حاشیهٔ برشِ خواندن؛ نویسهٔ آخر به کمی فضای بعدش نیاز دارد
+VERTICAL_READ_MAX_PAD = 96
+VERTICAL_BOX_PAD = 0.10        # حاشیهٔ کادری که ذخیره/درج می‌شود
+VERTICAL_BOX_MAX_PAD = 56
 
 # گزارش پیشرفت: (کسر ۰ تا ۱، نام مرحله)
 ProgressReporter = Callable[[float, str], None]
@@ -1196,6 +1198,43 @@ def _merge_vertical_stacks(lines: list) -> list:
     return result
 
 
+def _read_vertical_region(engine, image, x0: float, x1: float, y0: float, y1: float):
+    """متنِ عمودیِ یک ناحیهٔ گشوده را با خودِ تشخیص‌دهنده می‌خواند.
+
+    بریدنِ دستیِ عرض کادر روی تصویرهای شلوغ جواب نمی‌دهد (هنرِ پس‌زمینه هم
+    «جوهر» دارد). این‌جا ناحیهٔ گشوده به موتور داده می‌شود و بلندترین کادرِ
+    عمودی‌اش برداشته می‌شود؛ همان کادر، هم متن را دارد هم هندسهٔ تنگِ خودش را.
+
+    خروجی: (متن، اطمینان، کادرِ صفحه) یا ``None``.
+    """
+    ix0, ix1 = int(max(0, x0)), int(min(image.shape[1], x1))
+    iy0, iy1 = int(max(0, y0)), int(min(image.shape[0], y1))
+    if ix1 - ix0 < 24 or iy1 - iy0 < 24:
+        return None
+    try:
+        raw, _ = engine(np.ascontiguousarray(image[iy0:iy1, ix0:ix1]))
+    except Exception:  # noqa: BLE001 - یک ناحیهٔ خراب نباید بقیهٔ صفحه را از کار بیندازد
+        return None
+    best = None
+    for item in raw or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        text = str(item[1]).strip()
+        if not text:
+            continue
+        pts = np.asarray(item[0], dtype=np.float32)
+        if pts.shape != (4, 2):
+            continue
+        width = float(pts[:, 0].max() - pts[:, 0].min())
+        height = float(pts[:, 1].max() - pts[:, 1].min())
+        if width <= 0 or height < VERTICAL_ASPECT * width:
+            continue
+        if best is None or len(text) > len(best[0]):
+            quad = [[float(px) + ix0, float(py) + iy0] for px, py in pts]
+            best = (text, float(item[2]), quad)
+    return best
+
+
 def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
     """کادرهای عمودی را با کمی حاشیه از تصویر کامل دوباره می‌خواند.
 
@@ -1236,9 +1275,15 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
         width, height = x1 - x0, y1 - y0
         if width <= 0 or height < VERTICAL_ASPECT * width:
             continue
-        pad = min(VERTICAL_REREAD_MAX_PAD, max(16.0, VERTICAL_REREAD_PAD * height))
-        ny0 = max(0.0, y0 - pad)
-        ny1 = min(page_h, y1 + pad)
+        # حاشیهٔ خواندن بزرگ‌تر از حاشیهٔ کادرِ ذخیره‌شده است: مدل برای جدا کردن
+        # نویسهٔ آخر (مثل «۲») کمی فضای خالی بعد از آن لازم دارد، ولی کادرِ درج
+        # نباید همان‌قدر بزرگ شود.
+        read_pad = min(VERTICAL_READ_MAX_PAD, max(28.0, VERTICAL_READ_PAD * height))
+        box_pad = min(VERTICAL_BOX_MAX_PAD, max(16.0, VERTICAL_BOX_PAD * height))
+        ny0 = max(0.0, y0 - read_pad)
+        ny1 = min(page_h, y1 + read_pad)
+        by0 = max(0.0, y0 - box_pad)
+        by1 = min(page_h, y1 + box_pad)
         if ny1 - ny0 <= height:
             continue
         blocked = False
@@ -1254,25 +1299,16 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
                 break
         if blocked:
             continue
-        # کادرِ ادغام‌شده گاهی چند پیکسل از خودِ متن پهن‌تر است و همان اضافه، نویسهٔ
-        # آخر را خراب می‌کند؛ فقط دو برش امتحان می‌شود: کامل، و ۵٪ باریک‌تر از دو طرف.
-        best = None
-        for inset in (0.0, 0.05):
-            dx = round(width * inset)
-            cx0, cx1 = x0 + dx, x1 - dx
-            if cx1 - cx0 < 24:
-                continue
-            quad = [[cx0, ny0], [cx1, ny0], [cx1, ny1], [cx0, ny1]]
-            try:
-                found = _read_line(engine, image, quad, other_quads=quads)
-            except Exception:  # noqa: BLE001 - بازخوانی جایگزین نباید صفحه را از کار بیندازد
-                diagnostics.log_exception("ocr.vertical.pad.reread.failed")
-                continue
-            if found and (best is None or (len(found[0]), found[1]) > (len(best[0]), best[1])):
-                best = found
-        if best is None:
+        best = _read_vertical_region(engine, image, x0, x1, ny0, ny1)
+        if not best:
             continue
-        text, confidence, rotation = best
+        text, confidence, exact = best
+        # کادرِ تنگِ تشخیص‌دهنده فقط کمی حاشیه می‌گیرد تا نه «۲» بیرون بماند و
+        # نه کادر درج بی‌دلیل بزرگ شود.
+        ey0 = max(0.0, min(float(p[1]) for p in exact) - box_pad)
+        ey1 = min(page_h, max(float(p[1]) for p in exact) + box_pad)
+        quad = [[x0, ey0], [x1, ey0], [x1, ey1], [x0, ey1]]
+        rotation = 90.0
         old_text = str(line.get("text") or "")
         old_confidence = float(line.get("confidence") or 0.0)
         if confidence < FLIP_CONFIDENCE:
@@ -1284,7 +1320,7 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
         # نمایش/درج بیفتد؛ برش‌های باریک‌تر فقط برای خواندن بودند.
         line["text"] = text
         line["confidence"] = confidence
-        line["quad"] = [[x0, ny0], [x1, ny0], [x1, ny1], [x0, ny1]]
+        line["quad"] = quad
         if rotation:
             line["rotation"] = rotation
         elif "rotation" in line:
