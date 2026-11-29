@@ -101,6 +101,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # گزارش آسیب‌پذیری وابستگی‌های runtime؛ فقط هشدار می‌دهد و بیلد را نمی‌شکند.
+      - name: Report vulnerable frontend dependencies
+        continue-on-error: true
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          npm audit --omit=dev 2>&1 | Tee-Object -FilePath npm-audit.log
+          Get-Content npm-audit.log | Select-String -Pattern 'vulnerabilit' |
+            Select-Object -Last 1 |
+            ForEach-Object { Write-Host "::warning title=npm audit::$($_.Line.Trim())" }
+
+      - name: Upload npm audit log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-log
+          path: frontend/npm-audit.log
+          if-no-files-found: ignore
+          retention-days: 14
+
       - run: npm run build
         working-directory: frontend
 
