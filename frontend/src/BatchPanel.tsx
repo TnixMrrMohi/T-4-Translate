@@ -254,14 +254,6 @@ export const BATCH_PROMPT_NOTE = [
 
 const STORE_KEY = 't4-batch-v2';
 
-export const BATCH_STEPS = [
-  {id: 1, title: 'انتخاب تصویر'},
-  {id: 2, title: 'ترجمهٔ فارسی'},
-  {id: 3, title: 'پاک‌سازی'},
-  {id: 4, title: 'درج ترجمه'},
-  {id: 5, title: 'مقایسه'},
-];
-
 export {chapterLabel};
 
 export const ALL_PROJECT_STEPS = [
@@ -1486,6 +1478,25 @@ export function BatchPanel({
   const combined = buildBatchText(pages);
   const doneCount = pages.filter(p => p.state === 'done').length;
   const maxBatchStep = doneCount > 0 ? 5 : (pages.length > 0 ? (translated.trim() ? 3 : 2) : 1);
+  /**
+   * یک منبع برای نمایش مراحل: ستون کنار و نوار فشرده هر دو همان هشت مرحلهٔ پروژه را
+   * نشان می‌دهند. مرحله‌های پردازش (شمارهٔ ۴ تا ۸) همان `batchStep`های ۱ تا ۵ هستند و
+   * فقط آن‌ها کلیک‌پذیرند؛ مرحله‌های ۱ تا ۳ فقط نمایشی‌اند (`stepNumber === 0`).
+   */
+  const projectStepRows = ALL_PROJECT_STEPS.map(item => {
+    const stepNumber = item.batchStep ?? 0;
+    const isCurrent = prepStep === 4 ? stepNumber === batchStep : item.prepStep === prepStep;
+    const isDone = prepStep < 4
+      ? item.prepStep < prepStep
+      : item.prepStep < 4 || stepNumber < batchStep;
+    const isAvailable = prepStep < 4 ? item.prepStep <= prepStep : stepNumber <= maxBatchStep;
+    return {
+      item,
+      stepNumber,
+      state: isCurrent ? 'current' : isDone ? 'done' : isAvailable ? 'available' : 'locked',
+      canGo: stepNumber > 0 && isAvailable && busy === null,
+    };
+  });
   const failedPages = pages.filter(p => p.state === 'failed');
   const needsTranslation = pages.some(p => !isPlainPage(p));
   /** نتیجهٔ استخراج قبلی همین چپتر روی دیسک هست (صفحه با متن و کادر ذخیره‌شده). */
@@ -2578,7 +2589,7 @@ export function BatchPanel({
       aria-label="پردازش دسته‌ای"
       style={visible ? undefined : {display: 'none'}}
     >
-      {/* ستون راست: پنج مرحله و خلاصه وضعیت فصل */}
+      {/* ستون راست: هشت مرحلهٔ پروژه و (فقط در محیط پردازش) راهنمای کد مرحله‌ها */}
       {!sidebarCollapsed && (
         <aside className="sidebar" aria-label="مراحل پردازش دسته‌ای">
           <div className="batch-sidebar-header" style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px'}}>
@@ -2593,62 +2604,34 @@ export function BatchPanel({
             </button>
           </div>
           <ol className="wizard-steps" aria-label="مراحل کار">
-            {BATCH_STEPS.map(item => {
-              const isCurrent = item.id === batchStep;
-              const isAvailable = item.id <= maxBatchStep;
-              const isDone = item.id < batchStep || (item.id === 1 && pages.length > 0) || (item.id === 2 && Boolean(translated.trim())) || (item.id === 3 && doneCount > 0);
-              const stepState = isCurrent ? 'current' : isDone ? 'done' : isAvailable ? 'available' : 'locked';
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className={`step-item is-${stepState}`}
-                    onClick={() => setBatchStep(item.id)}
-                    disabled={!isAvailable || busy !== null}
-                    aria-current={stepState === 'current' ? 'step' : undefined}
-                    title={stepState === 'locked' ? 'برای باز شدن این مرحله، مرحلهٔ قبل را کامل کنید' : item.title}
-                  >
-                    <span className="step-index">{stepState === 'done' ? '✓' : item.id}</span>
-                    <span className="step-title">{item.title}</span>
-                  </button>
-                </li>
-              );
-            })}
+            {projectStepRows.map(row => (
+              <li key={row.item.stepNum}>
+                <button
+                  type="button"
+                  className={`step-item is-${row.state}`}
+                  onClick={() => setBatchStep(row.stepNumber)}
+                  disabled={!row.canGo}
+                  aria-current={row.state === 'current' ? 'step' : undefined}
+                  title={row.state === 'locked' ? 'برای باز شدن این مرحله، مرحلهٔ قبل را کامل کنید' : row.item.title}
+                >
+                  <span className="step-index">{row.state === 'done' ? '✓' : row.item.stepNum}</span>
+                  <span className="step-title">{row.item.title}</span>
+                </button>
+              </li>
+            ))}
           </ol>
 
-          <div className="batch-sidebar-info" aria-label="خلاصه وضعیت فصل">
-            <div className="batch-stat-row">
-              <span>تعداد کل تصاویر:</span>
-              <strong>{files.length}</strong>
-            </div>
-            {batchStep > 1 && pages.length > 0 && (
-              <div className="batch-stat-row">
-                <span>صفحات استخراج‌شده:</span>
-                <strong>{pages.length}</strong>
-              </div>
-            )}
-            {doneCount > 0 && (
-              <div className="batch-stat-row is-success">
-                <span>صفحات آماده:</span>
-                <strong>{doneCount} از {pages.length}</strong>
-              </div>
-            )}
-            {failedPages.length > 0 && (
-              <div className="batch-stat-row is-danger">
-                <span>صفحات ناموفق:</span>
-                <strong>{failedPages.length}</strong>
-              </div>
-            )}
-          </div>
-
-          <details className="batch-legend">
-            <summary>راهنمای کد مرحله‌ها</summary>
-            <ul>
-              {(Object.keys(STAGES) as (keyof typeof STAGES)[]).map(key => (
-                <li key={key}><b dir="ltr">{STAGES[key][0]}</b> {STAGES[key][1]}</li>
-              ))}
-            </ul>
-          </details>
+          {/* کدهای مرحله فقط وقتی معنا دارند که پردازشی در جریان باشد. */}
+          {prepStep === 4 && (
+            <details className="batch-legend">
+              <summary>راهنمای کد مرحله‌ها</summary>
+              <ul>
+                {(Object.keys(STAGES) as (keyof typeof STAGES)[]).map(key => (
+                  <li key={key}><b dir="ltr">{STAGES[key][0]}</b> {STAGES[key][1]}</li>
+                ))}
+              </ul>
+            </details>
+          )}
         </aside>
       )}
 
@@ -2657,23 +2640,15 @@ export function BatchPanel({
         {sidebarCollapsed && (
           <nav className="compact-step-nav" aria-label="ناوبری فشرده مراحل">
             <span style={{fontSize: '12px', color: '#94a3b8', marginInlineEnd: '4px'}}>مراحل:</span>
-            {ALL_PROJECT_STEPS.map(item => {
-              const isCurrent = prepStep < 4
-                ? item.prepStep === prepStep
-                : (item.prepStep === 4 && item.batchStep === batchStep);
-              const isDone = prepStep < 4
-                ? item.prepStep < prepStep
-                : (item.prepStep < 4 || (item.prepStep === 4 && (item.batchStep || 1) < batchStep));
-              return (
-                <span
-                  key={item.stepNum}
-                  className={`compact-step-pill ${isCurrent ? 'is-current' : isDone ? 'is-done' : ''}`}
-                  title={item.title}
-                >
-                  {item.stepNum}. {item.title}
-                </span>
-              );
-            })}
+            {projectStepRows.map(row => (
+              <span
+                key={row.item.stepNum}
+                className={`compact-step-pill ${row.state === 'current' ? 'is-current' : row.state === 'done' ? 'is-done' : ''}`}
+                title={row.item.title}
+              >
+                {row.item.stepNum}. {row.item.title}
+              </span>
+            ))}
             <button
               type="button"
               className="sidebar-toggle-btn"
@@ -3680,7 +3655,7 @@ export function BatchPanel({
           {batchStep === 2 && (
             <>
               <div className="step2-header-row">
-                <h2 className="wizard-title" style={{margin: 0}}>مرحله ۲: ترجمهٔ فارسی</h2>
+                <h2 className="wizard-title" style={{margin: 0}}>مرحله ۵: ترجمهٔ فارسی</h2>
 
                 {/* ردیف دوتایی تنظیمات: مدیریت واترمارک و فیلتر جلوه‌های صوتی مایل */}
                 <div className="batch-settings-grid is-inline">
@@ -3928,7 +3903,7 @@ export function BatchPanel({
 
           {batchStep === 3 && (
             <>
-              <h2 className="wizard-title">مرحله ۳: پاک‌سازی</h2>
+              <h2 className="wizard-title">مرحله ۶: پاک‌سازی</h2>
 
               {!busy && (
                 <div className="wizard-nav start">
@@ -4098,7 +4073,7 @@ export function BatchPanel({
 
           {batchStep === 4 && (
             <>
-              <h2 className="wizard-title">مرحله ۴: درج ترجمه</h2>
+              <h2 className="wizard-title">مرحله ۷: درج ترجمه</h2>
 
               {!busy && (
                 <div className="wizard-nav start">
@@ -4269,7 +4244,7 @@ export function BatchPanel({
 
           {batchStep === 5 && (
             <>
-              <h2 className="wizard-title">مرحله ۵: مقایسه</h2>
+              <h2 className="wizard-title">مرحله ۸: مقایسه</h2>
 
               {!busy && (
                 <div className="wizard-nav start">

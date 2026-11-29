@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import React, {useState} from 'react';
 import {BatchPanel, buildBatchText, isPlainPage, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
 import {toFaDigits} from './chapterLabel';
@@ -134,7 +134,7 @@ async function openWorkspace(chapterNumber: 1 | 2 = 1) {
   await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن و شروع ترجمه/});
 }
 
-/** رفتن به یکی از پنج مرحلهٔ پردازش با ستون مراحل */
+/** رفتن به یکی از هشت مرحلهٔ پروژه با ستون مراحل */
 function gotoBatchStep(index: number, title: string) {
   if (!screen.queryByRole('complementary', {name: 'مراحل پردازش دسته‌ای'})) {
     fireEvent.click(screen.getByRole('button', {name: /نمایش مراحل/}));
@@ -254,7 +254,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
 
     render(<WizardHarness onClose={() => {}} prompt="TRANSLATE_PROMPT" />);
     await openWorkspace();
-    gotoBatchStep(2, 'ترجمهٔ فارسی');
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
 
     const copyPromptBtn = await screen.findByRole('button', {name: 'کپی با پرامپت'});
     expect(copyPromptBtn).toBeInTheDocument();
@@ -281,7 +281,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
 
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
-    gotoBatchStep(2, 'ترجمهٔ فارسی');
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
 
     // سایدبار نباید پیش‌نمایش داشته باشد
     expect(document.querySelector('.sidebar .sidebar-previews')).toBeNull();
@@ -364,7 +364,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
 
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
-    gotoBatchStep(2, 'ترجمهٔ فارسی');
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
 
     // وجود هر دو تنظیم
     expect(screen.getByRole('group', {name: 'رفتار متن تبلیغاتی'})).toBeInTheDocument();
@@ -389,7 +389,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
     expect(localStorage.getItem('t4-filter-slanted')).toBe('false');
   });
 
-  it('در مرحلهٔ ۳ دکمه‌های متناقض و متن‌های توضیحی اضافه حذف شده و دکمه‌های اقدام مانند حالت تک‌تصویر همسان هستند', async () => {
+  it('در مرحلهٔ ۶ (پاک‌سازی) دکمه‌های متناقض و متن‌های توضیحی اضافه حذف شده و دکمه‌های اقدام مانند حالت تک‌تصویر همسان هستند', async () => {
     mockProjectApi(
       [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'}],
       '=== 001 | page1.png ===\n[1] ترجمه',
@@ -397,9 +397,9 @@ describe('ناحیهٔ انداختن تصویر', () => {
 
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
-    gotoBatchStep(3, 'پاک‌سازی');
+    gotoBatchStep(6, 'پاک‌سازی');
 
-    expect(await screen.findByRole('heading', {name: 'مرحله ۳: پاک‌سازی'})).toBeInTheDocument();
+    expect(await screen.findByRole('heading', {name: 'مرحله ۶: پاک‌سازی'})).toBeInTheDocument();
 
     // هیچ پاراگراف توضیحی پر سر و صدایی نباید باشد
     expect(document.querySelector('.wizard-help')).toBeNull();
@@ -427,7 +427,7 @@ describe('ناحیهٔ انداختن تصویر', () => {
     expect(screen.getByRole('button', {name: 'ادامه و درج ترجمه ←'})).toBeInTheDocument();
   });
 
-  it('مراحل ۲ و ۴ دکمه‌های ناوبری همسان با حالت تک‌تصویر دارند', async () => {
+  it('مراحل ۵ و ۷ دکمه‌های ناوبری همسان با حالت تک‌تصویر دارند', async () => {
     mockProjectApi(
       [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'done'}],
       '=== 001 | page1.png ===\n[1] ترجمه',
@@ -437,21 +437,60 @@ describe('ناحیهٔ انداختن تصویر', () => {
     await openWorkspace();
 
     // صفحه با state done مستقیماً در مرحله ۵ باز می‌شود
-    gotoBatchStep(5, 'مقایسه');
-    expect(await screen.findByRole('heading', {name: 'مرحله ۵: مقایسه'})).toBeInTheDocument();
+    gotoBatchStep(8, 'مقایسه');
+    expect(await screen.findByRole('heading', {name: 'مرحله ۸: مقایسه'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'بزرگ‌نمایی خروجی فصل'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ویرایش مجدد ترجمه'})).toBeInTheDocument();
 
-    // بازگشت به مرحلهٔ ۲
+    // بازگشت به مرحلهٔ ۵ (ترجمه)
     fireEvent.click(screen.getByRole('button', {name: 'ویرایش مجدد ترجمه'}));
-    expect(screen.getByRole('heading', {name: 'مرحله ۲: ترجمهٔ فارسی'})).toBeInTheDocument();
+    expect(screen.getByRole('heading', {name: 'مرحله ۵: ترجمهٔ فارسی'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ذخیرهٔ ترجمه و ادامه ←'})).toBeInTheDocument();
 
-    // رفتن به مرحلهٔ ۴ از ستون مراحل
-    gotoBatchStep(4, 'درج ترجمه');
-    expect(screen.getByRole('heading', {name: 'مرحله ۴: درج ترجمه'})).toBeInTheDocument();
+    // رفتن به مرحلهٔ ۷ از ستون مراحل
+    gotoBatchStep(7, 'درج ترجمه');
+    expect(screen.getByRole('heading', {name: 'مرحله ۷: درج ترجمه'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'بزرگ‌نمایی تصویرهای ترجمه‌شده'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ادامه به مقایسه و خروجی ←'})).toBeInTheDocument();
+  });
+
+  it('مرحله‌های ۱ تا ۳ ستون مراحل فقط نمایشی‌اند و کلیک رویشان مرحله را عوض نمی‌کند', async () => {
+    mockProjectApi([
+      {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
+    ]);
+    render(<WizardHarness onClose={() => {}} />);
+
+    const nonClickable = ['1 انتخاب پروژه', '2 افزودن یا دانلود چپتر', '3 انتخاب چپتر'];
+
+    // مرحلهٔ آماده‌سازی: آمار فصل و راهنمای کد مرحله‌ها هنوز معنی ندارند.
+    expect(screen.queryByLabelText('خلاصه وضعیت فصل')).toBeNull();
+    expect(screen.queryByText('راهنمای کد مرحله‌ها')).toBeNull();
+
+    // مرحلهٔ آماده‌سازی: سه مرحلهٔ اول غیرفعال‌اند و کلیک رویشان مرحله را عوض نمی‌کند.
+    fireEvent.click(await screen.findByRole('button', {name: /نمایش مراحل/}));
+    expect(screen.queryByLabelText('خلاصه وضعیت فصل')).toBeNull();
+    expect(screen.queryByText('راهنمای کد مرحله‌ها')).toBeNull();
+    for (const name of nonClickable) {
+      expect(screen.getByRole('button', {name})).toBeDisabled();
+    }
+    fireEvent.click(screen.getByRole('button', {name: '3 انتخاب چپتر'}));
+    expect(screen.getByRole('heading', {name: /مرحله ۱: انتخاب یا ایجاد پروژه/})).toBeInTheDocument();
+
+    // در محیط پردازش هم غیرفعال می‌مانند، ولی مرحله‌های پردازش کلیک‌پذیرند.
+    await openWorkspace();
+    if (!screen.queryByRole('complementary', {name: 'مراحل پردازش دسته‌ای'})) {
+      fireEvent.click(screen.getByRole('button', {name: /نمایش مراحل/}));
+    }
+    const sidebar = screen.getByRole('complementary', {name: 'مراحل پردازش دسته‌ای'});
+    for (const name of [/انتخاب پروژه$/, /افزودن یا دانلود چپتر$/, /انتخاب چپتر$/]) {
+      expect(within(sidebar).getByRole('button', {name})).toBeDisabled();
+    }
+    // در محیط پردازش، آمار تکراری ستون حذف شده و راهنمای کد مرحله‌ها نمایش داده می‌شود.
+    expect(screen.queryByLabelText('خلاصه وضعیت فصل')).toBeNull();
+    expect(screen.getByText('راهنمای کد مرحله‌ها')).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', {name: /ترجمهٔ فارسی$/})).not.toBeDisabled();
+    fireEvent.click(within(sidebar).getByRole('button', {name: /افزودن یا دانلود چپتر$/}));
+    expect(screen.getByRole('heading', {name: /مرحله ۴: استخراج متن و شروع ترجمه/})).toBeInTheDocument();
   });
 });
 
@@ -537,7 +576,7 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
 
     render(<WizardHarness onClose={() => {}} prompt="FALLBACK_PROMPT" />);
     await openWorkspace();
-    gotoBatchStep(2, 'ترجمهٔ فارسی');
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
 
     const promptBtn = await screen.findByRole('button', {name: /قالب پرامپت/i});
     expect(promptBtn).toBeInTheDocument();
