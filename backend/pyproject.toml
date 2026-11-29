@@ -6,22 +6,22 @@ build-backend = "setuptools.build_meta"
 name = "t4-backend"
 version = "0.1.36"
 requires-python = ">=3.11"
-dependencies = ["fastapi==0.115.12", "uvicorn==0.34.2", "python-multipart==0.0.31", "Pillow==11.3.0", "psutil==7.0.0"]
+dependencies = ["fastapi==0.165.0", "uvicorn==0.55.0", "python-multipart==0.0.34", "Pillow==13.0.0", "psutil==7.0.0"]
 
 [project.optional-dependencies]
 # رندر فارسی روی تصویر: shaping و bidi (بدون OpenCV هم کار می‌کند).
-render = ["arabic-reshaper==3.0.0", "python-bidi==0.6.6", "fonttools==4.60.2"]
+render = ["arabic-reshaper==3.0.0", "python-bidi==0.6.6", "fonttools==4.69.1"]
 ocr-experimental = [
     "rapidocr_onnxruntime==1.4.4",
     "numpy==1.26.4",
     "opencv-python==4.10.0.84",
     "arabic-reshaper==3.0.0",
     "python-bidi==0.6.6",
-    "fonttools==4.60.2",
+    "fonttools==4.69.1",
 ]
 # اجرای مدل‌های ONNX سنگین (LaMa و ComicTextDetector)؛ خودِ فایل مدل جداگانه دانلود می‌شود.
 quality = ["onnxruntime==1.20.1", "numpy==1.26.4", "opencv-python-headless==4.10.0.84"]
-test = ["pytest==8.3.5", "httpx==0.28.1", "fonttools==4.60.2"]
+test = ["pytest==9.2.0", "httpx==0.28.1", "fonttools==4.69.1"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
