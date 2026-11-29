@@ -1287,10 +1287,11 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
         if not (len(text) > len(old_text)
                 or (confidence > old_confidence + 0.05 and len(text) >= len(old_text))):
             continue
-        # کادر اصلی (تشخیص موتور) نگه داشته می‌شود؛ برشِ باریک‌تر فقط برای خواندن بود
-        # و نباید جای کادر نمایش/درج را بگیرد.
+        # کادرِ گشوده‌شده ذخیره می‌شود تا خودِ نویسهٔ خوانده‌شده هم داخل کادرِ
+        # نمایش/درج بیفتد؛ برش‌های باریک‌تر فقط برای خواندن بودند.
         line["text"] = text
         line["confidence"] = confidence
+        line["quad"] = [[x0, ny0], [x1, ny0], [x1, ny1], [x0, ny1]]
         if rotation:
             line["rotation"] = rotation
         elif "rotation" in line:

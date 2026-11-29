@@ -362,7 +362,7 @@ def test_vertical_reread_opens_the_box_and_keeps_the_digit(monkeypatch):
     out = ocr._reread_vertical_lines(lines, "unused.webp")
     assert out[0]["text"] == "ZOMBIE KING LV. 2"
     assert out[0]["rotation"] == 90.0
-    assert out[0]["quad"] == quad      # کادر نمایش دست‌نخورده می‌ماند
+    assert out[0]["quad"][2][1] > quad[2][1]   # کادر تا نویسهٔ خوانده‌شده باز می‌شود
 
 
 def test_vertical_reread_leaves_neighbouring_text_alone(monkeypatch):
