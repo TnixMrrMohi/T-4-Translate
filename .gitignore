@@ -23,6 +23,7 @@ T4Translate-*-windows-x64.zip
 backend-tests.log
 frontend-tests.log
 frontend/npm-audit.log
+frontend/.vitest/
 build/
 
 # Local runtime diagnostics (created beside the project/executable)
