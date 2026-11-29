@@ -2,8 +2,11 @@
 import importlib.util
 import json
 import re
+import sys
 import tomllib
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "packaging" / "bump_version.py"
@@ -68,3 +71,56 @@ def test_bump_to_the_current_version_changes_nothing(tmp_path):
 
     assert module.bump(root, current) == current
     assert {relative: (root / relative).read_bytes() for relative in FILES} == before
+
+
+def test_bump_is_all_or_nothing_when_a_file_does_not_match(tmp_path):
+    root = _copy(tmp_path)
+    readme = root / "README.md"
+    readme.write_text(
+        re.sub(
+            r"`version\.json`[^\n]*?`\d+\.\d+\.\d+`",
+            "version.json",
+            readme.read_text(encoding="utf-8"),
+        ),
+        encoding="utf-8",
+    )
+    before = {relative: (root / relative).read_bytes() for relative in FILES}
+
+    with pytest.raises(SystemExit):
+        _load().bump(root, "9.8.7")
+
+    assert {relative: (root / relative).read_bytes() for relative in FILES} == before
+
+
+def test_bump_leaves_dependency_versions_alone(tmp_path):
+    root = _copy(tmp_path)
+    _load().bump(root, "9.8.7")
+
+    lock = json.loads((root / "frontend/package-lock.json").read_text(encoding="utf-8"))
+    assert lock["packages"]["node_modules/react"]["version"] == "18.3.1"
+    assert lock["packages"]["node_modules/react-dom"]["version"] == "18.3.1"
+
+
+def test_bump_repairs_a_lockfile_that_drifted(tmp_path):
+    root = _copy(tmp_path)
+    current = json.loads((root / "version.json").read_text(encoding="utf-8"))["version"]
+    lock_path = root / "frontend/package-lock.json"
+    lock_path.write_text(
+        lock_path.read_text(encoding="utf-8").replace(
+            f'"version": "{current}"', '"version": "0.1.32"', 2
+        ),
+        encoding="utf-8",
+    )
+
+    _load().bump(root, "9.8.7")
+
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert lock["version"] == lock["packages"][""]["version"] == "9.8.7"
+
+
+def test_cli_rejects_missing_or_malformed_arguments(monkeypatch):
+    module = _load()
+    monkeypatch.setattr(sys, "argv", ["bump_version.py", "1.2"])
+    assert module.main() == 2
+    monkeypatch.setattr(sys, "argv", ["bump_version.py"])
+    assert module.main() == 2

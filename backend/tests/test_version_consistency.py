@@ -32,6 +32,13 @@ def test_all_version_files_declare_the_same_version():
     assert not stale, f"version.json نسخهٔ {expected} است، ولی این فایل‌ها فرق دارند: {stale}"
 
 
+def test_version_is_plain_semver():
+    version = _json("version.json")["version"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), (
+        f"نسخه باید قالب سادهٔ X.Y.Z داشته باشد (بدون pre-release): {version}"
+    )
+
+
 def test_version_json_tag_matches_version():
     info = _json("version.json")
     assert info["tag"] == f"v{info['version']}", (

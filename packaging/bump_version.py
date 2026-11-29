@@ -2,6 +2,8 @@
 
     python packaging/bump_version.py 0.1.37
 
+نسخه باید قالب سادهٔ X.Y.Z داشته باشد (بدون pre-release).
+
 فایل‌ها: version.json، frontend/package.json، frontend/package-lock.json،
 backend/pyproject.toml و بند نسخه در README. تست
 backend/tests/test_version_consistency.py همین هم‌خوانی را کنترل می‌کند.
