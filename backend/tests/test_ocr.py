@@ -341,3 +341,42 @@ def test_merge_vertical_stacks_joins_split_caption():
     assert len(merged) == 1
     quad = merged[0][0]
     assert quad[0][1] == 5893 and quad[2][1] == 6408
+
+
+def test_vertical_reread_opens_the_box_and_keeps_the_digit(monkeypatch):
+    """کادری که نویسهٔ آخرش بیرون برشِ نوار افتاده، با حاشیه از صفحه کامل کامل می‌شود."""
+    import numpy as np
+
+    monkeypatch.setattr(ocr, "_load_bgr", lambda path: np.zeros((400, 120, 3), np.uint8))
+    monkeypatch.setattr(ocr, "_engine", lambda: object())
+
+    def fake_read_line(engine, image, quad, other_quads=None):
+        height = quad[2][1] - quad[0][1]
+        if height > 200:          # فقط برشِ گشوده‌شده «۲» را می‌بیند
+            return "ZOMBIE KING LV. 2", 0.93, 90.0
+        return "ZOMBIE KING LY", 0.91, 90.0
+
+    monkeypatch.setattr(ocr, "_read_line", fake_read_line)
+    quad = [[100, 60], [200, 60], [200, 360], [100, 360]]
+    lines = [{"quad": quad, "text": "ZOMBIE KING LY", "confidence": 0.91, "rotation": 90.0}]
+    out = ocr._reread_vertical_lines(lines, "unused.webp")
+    assert out[0]["text"] == "ZOMBIE KING LV. 2"
+    assert out[0]["rotation"] == 90.0
+    assert out[0]["quad"] == quad      # کادر نمایش دست‌نخورده می‌ماند
+
+
+def test_vertical_reread_leaves_neighbouring_text_alone(monkeypatch):
+    """اگر خط دیگری بالای کادر باشد، حاشیه باز نمی‌شود تا متن همسایه وارد برش نشود."""
+    import numpy as np
+
+    monkeypatch.setattr(ocr, "_load_bgr", lambda path: np.zeros((400, 120, 3), np.uint8))
+    monkeypatch.setattr(ocr, "_engine", lambda: object())
+    calls = []
+    monkeypatch.setattr(ocr, "_read_line", lambda *a, **k: calls.append(1) or None)
+    lines = [
+        {"quad": [[100, 70], [200, 70], [200, 370], [100, 370]], "text": "A", "confidence": 0.9},
+        {"quad": [[100, 0], [200, 0], [200, 50], [100, 50]], "text": "B", "confidence": 0.9},
+    ]
+    out = ocr._reread_vertical_lines(lines, "unused.webp")
+    assert [line["text"] for line in out] == ["A", "B"]
+    assert calls == []

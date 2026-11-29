@@ -37,6 +37,8 @@ MAX_LINE_WIDTH = 2400     # پهنای هدفِ پس از بزرگ‌نمایی�
 RETRY_CONFIDENCE = 0.80   # زیر این مقدار، نسخهٔ خاکستریِ متعادل‌شده هم امتحان می‌شود
 FLIP_CONFIDENCE = 0.55    # زیر این مقدار، تکه ۱۸۰ درجه چرخانده و دوباره خوانده می‌شود
 VERTICAL_ASPECT = 2.0     # کادر بلند و باریک (ارتفاع ≥ ۲ عرض) احتمالاً متن ۹۰ درجه است
+VERTICAL_REREAD_PAD = 0.15     # گشودن دو سرِ کادر عمودی پیش از بازخوانی از صفحهٔ کامل
+VERTICAL_REREAD_MAX_PAD = 96   # سقف گشودن (پیکسل) تا همسایه‌ها وارد برش نشوند
 
 # گزارش پیشرفت: (کسر ۰ تا ۱، نام مرحله)
 ProgressReporter = Callable[[float, str], None]
@@ -1194,6 +1196,111 @@ def _merge_vertical_stacks(lines: list) -> list:
     return result
 
 
+def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
+    """کادرهای عمودی را با کمی حاشیه از تصویر کامل دوباره می‌خواند.
+
+    صفحه به نوارهای ثابت شکسته می‌شود؛ یک عنوان عمودی بلند می‌تواند چنان روی مرز
+    نوار بیفتد که نویسهٔ آخرش (مثلاً «۲» در «LV. 2») هیچ‌وقت در یک نوار کامل نیفتد
+    و اصلاً تشخیص داده نشود. با گشودن دو سرِ کادر در تصویر کامل، همان نویسه هم
+    داخل برش می‌آید و متن کامل خوانده می‌شود.
+    """
+    if not lines:
+        return lines
+    try:
+        image = _load_bgr(path)
+    except Exception:  # noqa: BLE001 - نداشتن تصویر نباید نتیجهٔ فعلی را خراب کند
+        return lines
+    page_h = float(image.shape[0])
+    engine = _engine()
+    quads = [line.get("quad") for line in lines]
+
+    def geometry(quad):
+        if not isinstance(quad, list) or len(quad) != 4:
+            return None
+        try:
+            pts = np.asarray(quad, dtype=np.float32)
+        except (TypeError, ValueError):
+            return None
+        if pts.shape != (4, 2):
+            return None
+        return (float(pts[:, 0].min()), float(pts[:, 1].min()),
+                float(pts[:, 0].max()), float(pts[:, 1].max()))
+
+    boxes = [geometry(quad) for quad in quads]
+    changed = 0
+    for index, line in enumerate(lines):
+        current = boxes[index]
+        if current is None:
+            continue
+        x0, y0, x1, y1 = current
+        width, height = x1 - x0, y1 - y0
+        if width <= 0 or height < VERTICAL_ASPECT * width:
+            continue
+        pad = min(VERTICAL_REREAD_MAX_PAD, max(24.0, VERTICAL_REREAD_PAD * height))
+        ny0 = max(0.0, y0 - pad)
+        ny1 = min(page_h, y1 + pad)
+        if ny1 - ny0 <= height:
+            continue
+        blocked = False
+        for other_index, other in enumerate(boxes):
+            if other_index == index or other is None:
+                continue
+            ox0, oy0, ox1, oy1 = other
+            overlap_x = min(x1, ox1) - max(x0, ox0)
+            if overlap_x < 0.5 * min(width, ox1 - ox0):
+                continue
+            if oy0 < ny1 and oy1 > ny0:
+                blocked = True
+                break
+        if blocked:
+            continue
+        # عرض کادر گاهی از خودِ متن پهن‌تر است (کادر ادغام‌شده یا خطِ کنارِ تصویر) و
+        # همان چند پیکسل اضافی، نویسهٔ آخر را خراب می‌کند؛ چند برشِ باریک‌تر هم امتحان
+        # می‌شود و کامل‌ترین خواندن برنده است.
+        best = None
+        for inset in (0.0, 0.05, 0.10, 0.20):
+            dx = round(width * inset)
+            cx0, cx1 = x0 + dx, x1 - dx
+            if cx1 - cx0 < 24:
+                continue
+            quad = [[cx0, ny0], [cx1, ny0], [cx1, ny1], [cx0, ny1]]
+            try:
+                found = _read_line(engine, image, quad, other_quads=quads)
+            except Exception:  # noqa: BLE001 - بازخوانی جایگزین نباید صفحه را از کار بیندازد
+                diagnostics.log_exception("ocr.vertical.pad.reread.failed")
+                continue
+            if not found:
+                continue
+            # امتیاز: اطمینان، به‌اضافهٔ تأثیری کوچک برای متنِ بلندتر؛ فقط طول معیار
+            # باشد، برشِ زیادی باریک با یک نویسهٔ الکی جلوی برشِ درست را می‌گیرد.
+            def score(item):
+                return item[1] + 0.01 * len(item[0])
+            if best is None or score(found) > score(best):
+                best = found
+        if best is None:
+            continue
+        text, confidence, rotation = best
+        old_text = str(line.get("text") or "")
+        old_confidence = float(line.get("confidence") or 0.0)
+        if confidence < FLIP_CONFIDENCE:
+            continue
+        if not (len(text) > len(old_text)
+                or (confidence > old_confidence + 0.05 and len(text) >= len(old_text))):
+            continue
+        # کادر اصلی (تشخیص موتور) نگه داشته می‌شود؛ برشِ باریک‌تر فقط برای خواندن بود
+        # و نباید جای کادر نمایش/درج را بگیرد.
+        line["text"] = text
+        line["confidence"] = confidence
+        if rotation:
+            line["rotation"] = rotation
+        elif "rotation" in line:
+            line.pop("rotation", None)
+        changed += 1
+    if changed:
+        diagnostics.log_event("ocr.vertical.pad.reread", changed=changed, lineCount=len(lines))
+    return lines
+
+
 def _read(image, on_progress=None) -> list:
     """خطوط یک نوار/صفحه: تشخیص و خواندنِ دسته‌ای، بعد بازخوانی خط‌به‌خط.
 
@@ -1460,6 +1567,7 @@ def recognize(path: Path, on_progress: ProgressReporter | None = None) -> list[d
             result = _dedupe(result)
             result = _merge_horizontal_lines(result)
             result = _merge_stacked_page_lines(result, path)
+            result = _reread_vertical_lines(result, path)
             result = _resolve_line_collisions(result)
             report(0.99, 'save')
             avg_conf = round(sum(l.get('confidence', 0.0) for l in result) / max(1, len(result)), 3)
@@ -1539,6 +1647,7 @@ def recognize(path: Path, on_progress: ProgressReporter | None = None) -> list[d
     result = _dedupe(result)
     result = _merge_horizontal_lines(result)
     result = _merge_stacked_page_lines(result, path)
+    result = _reread_vertical_lines(result, path)
     result = _resolve_line_collisions(result)
     report(0.99, 'save')
     avg_conf = round(sum(l.get('confidence', 0.0) for l in result) / max(1, len(result)), 3)
