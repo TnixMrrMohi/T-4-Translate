@@ -2,6 +2,7 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import React, {useState} from 'react';
 import {BatchPanel, buildBatchText, isPlainPage, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
+import {toFaDigits} from './chapterLabel';
 
 describe('قالب متن دسته‌ای', () => {
   it('متن همهٔ صفحه‌ها با تیتر ساخته و دوباره تکه می‌شود', () => {
@@ -129,7 +130,7 @@ function WizardHarness({
 async function openWorkspace(chapterNumber: 1 | 2 = 1) {
   fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
   fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
-  fireEvent.click(await screen.findByText(`چپتر ${chapterNumber}`));
+  fireEvent.click(await screen.findByText(`چپتر ${toFaDigits(chapterNumber)}`));
   await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن و شروع ترجمه/});
 }
 
@@ -517,11 +518,11 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
 
     // مرحله ۳: هر دو چپتر (۱ و ۲) با امکان انتخاب رندر می‌شوند
     expect(await screen.findByRole('heading', {name: /مرحله ۳: انتخاب چپتر/})).toBeInTheDocument();
-    expect(screen.getByText('چپتر 1')).toBeInTheDocument();
-    expect(screen.getByText('چپتر 2')).toBeInTheDocument();
+    expect(screen.getByText('چپتر ۱')).toBeInTheDocument();
+    expect(screen.getByText('چپتر ۲')).toBeInTheDocument();
 
     // سوئیچ به چپتر ۲
-    fireEvent.click(screen.getByText('چپتر 2'));
+    fireEvent.click(screen.getByText('چپتر ۲'));
 
     await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن و شروع ترجمه/});
     expect(

@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {Overlay} from './Overlay';
 import {ChapterCreateModal} from './ChapterCreateModal';
+import {chapterLabel} from './chapterLabel';
 
 export type ChapterSummary = {
   id: string;
@@ -497,7 +498,7 @@ export function ProjectManagerModal({
                           </span>
                         </div>
                         <div className="project-card-meta">
-                          <span>{proj.chapterName ? `چپتر فعلی: ${proj.chapterName}` : (STEP_LABELS[proj.step] || `مرحله ${proj.step}`)}</span>
+                          <span>{proj.chapterName ? `چپتر فعلی: ${chapterLabel({chapterNumber: proj.chapterNumber, name: proj.chapterName})}` : (STEP_LABELS[proj.step] || `مرحله ${proj.step}`)}</span>
                           <span>•</span>
                           <span>
                             {proj.totalPages > 0
@@ -628,7 +629,7 @@ export function ProjectManagerModal({
                                   >
                                     <div style={{display: 'flex', flexDirection: 'column', gap: '2px'}}>
                                       <span style={{color: '#00ffcc', fontWeight: 600}}>
-                                        {ch.name} {isChActive && '★'}
+                                        {chapterLabel(ch)} {isChActive && '★'}
                                       </span>
                                       <span style={{fontSize: '0.72rem', color: '#94a3b8'}}>
                                         {ch.totalPages ? `${ch.totalPages} تصویر` : 'بدون تصویر'} • {STEP_LABELS[ch.step || 1] || `مرحله ${ch.step || 1}`}

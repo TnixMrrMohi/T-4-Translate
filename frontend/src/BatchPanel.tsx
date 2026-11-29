@@ -4,6 +4,7 @@ import {ChapterCreateModal} from './ChapterCreateModal';
 import {ManualCleanOverlay, SelectionInfo} from './ManualCleanOverlay';
 import {Overlay} from './Overlay';
 import {copyToClipboard} from './clipboard';
+import {chapterLabel} from './chapterLabel';
 import {
   DEFAULT_TRANSLATION_PROMPT,
   getStoredPromptTemplate,
@@ -261,13 +262,7 @@ export const BATCH_STEPS = [
   {id: 5, title: 'مقایسه'},
 ];
 
-/** نام نمایشی یک چپتر؛ همهٔ مراحل همان برچسب یکسان را نشان می‌دهند. */
-export function chapterLabel(chapter: {chapterNumber?: number; name?: string} | null | undefined): string {
-  if (!chapter) return 'چپتر جاری';
-  const num = chapter.chapterNumber;
-  if (typeof num === 'number') return num === 0 ? 'چپتر ۰ (پرولوگ)' : `چپتر ${num}`;
-  return chapter.name || 'چپتر جاری';
-}
+export {chapterLabel};
 
 export const ALL_PROJECT_STEPS = [
   {stepNum: 1, title: 'انتخاب پروژه', prepStep: 1},
