@@ -436,13 +436,20 @@ def _read_line(engine, image, quad, other_quads: list | None = None):
     height, width = crop.shape[:2]
     if height >= width * VERTICAL_ASPECT:
         for angle, turns in ((90.0, 1), (-90.0, 3)):
-            turned = _recognize_crop(engine, np.ascontiguousarray(np.rot90(crop, turns)))
+            # نسخهٔ چرخیده هم مثل متن افقی با نسخهٔ تعادل‌یافته امتحان می‌شود؛
+            # وگرنه متن‌های کم‌کنتراست به‌خاطر چند صدم اطمینان رد می‌شدند.
+            turned = None
+            for variant in _stable_crop_variants(np.ascontiguousarray(np.rot90(crop, turns))):
+                found = _recognize_crop(engine, variant)
+                if found and (turned is None or found[1] > turned[1]):
+                    turned = found
+                if turned and turned[1] >= RETRY_CONFIDENCE:
+                    break
             if not turned or turned[1] < RETRY_CONFIDENCE:
                 continue
-            # اگر خواندنِ چرخیده متن بهتری داد همان را نگه می‌داریم؛ وگرنه فقط
-            # جهتِ چرخش را برای درج فارسی نگه می‌داریم و متنِ قبلی می‌ماند.
-            if best is None or _prefer_reread((best[0], best[1]), turned):
-                best = turned
+            # خواندنِ برش عمودیِ بدون چرخش ذاتاً خراب است؛ پس همین خواندنِ
+            # چرخیده (با اطمینان کافی) هم متن را می‌دهد و هم جهت چرخش را.
+            best = turned
             rotation = angle
             break
     if best is None:
@@ -1032,6 +1039,161 @@ def _merge_horizontal_lines(lines: list) -> list:
     return output
 
 
+def _merge_stacked_page_lines(lines: list[dict], path) -> list[dict]:
+    """خطوط عمودیِ تکه‌شده در مرز نوارها را یکی می‌کند و از نو می‌خواند.
+
+    کادرهای هر نوار جدا پردازش می‌شوند؛ یک عنوان عمودی که روی مرز دو نوار بیفتد
+    به دو کادر در دو نوار تقسیم می‌شود و دیگر نمی‌شود تکه‌هایش را مستقیم به هم
+    چسباند. این‌جا کادرهای هم‌ستونی پیدا، ادغام و از تصویر کامل دوباره (با چرخش)
+    خوانده می‌شوند.
+    """
+    if len(lines) <= 1:
+        return lines
+
+    def stack_box(line):
+        quad = line.get("quad")
+        if not isinstance(quad, list) or len(quad) != 4:
+            return None
+        xs = [float(p[0]) for p in quad]
+        ys = [float(p[1]) for p in quad]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        if x1 - x0 <= 0 or y1 - y0 <= 0:
+            return None
+        return x0, x1, y0, y1
+
+    boxes = [stack_box(line) for line in lines]
+    merged_quads = []
+    removed = set()
+    for i, box in enumerate(boxes):
+        if box is None or i in removed:
+            continue
+        x0, x1, y0, y1 = box
+        w, h = x1 - x0, y1 - y0
+        if w > 1.8 * h:
+            continue
+        for j in range(i + 1, len(boxes)):
+            other = boxes[j]
+            if other is None or j in removed:
+                continue
+            bx0, bx1, by0, by1 = other
+            bw, bh = bx1 - bx0, by1 - by0
+            if bw > 1.8 * bh:
+                continue
+            overlap = min(x1, bx1) - max(x0, bx0)
+            if overlap < 0.7 * min(w, bw):
+                continue
+            gap = max(y0, by0) - min(y1, by1)
+            if gap > max(4.0, 0.12 * min(h, bh)):
+                continue
+            nx0, nx1 = min(x0, bx0), max(x1, bx1)
+            ny0, ny1 = min(y0, by0), max(y1, by1)
+            if (ny1 - ny0) / max(1.0, nx1 - nx0) < 1.8:
+                continue
+            quad = [[nx0, ny0], [nx1, ny0], [nx1, ny1], [nx0, ny1]]
+            upper, lower = (i, j) if y0 <= by0 else (j, i)
+            text = f"{lines[upper].get('text', '').strip()} {lines[lower].get('text', '').strip()}".strip()
+            lines[i] = {
+                "quad": quad,
+                "text": text,
+                "confidence": max(float(lines[upper].get("confidence") or 0),
+                                  float(lines[lower].get("confidence") or 0)),
+            }
+            boxes[i] = (nx0, nx1, ny0, ny1)
+            x0, x1, y0, y1 = boxes[i]
+            w, h = x1 - x0, y1 - y0
+            removed.add(j)
+            merged_quads.append(i)
+    if not merged_quads:
+        return lines
+
+    result = [line for index, line in enumerate(lines) if index not in removed]
+    merged_lines = [lines[i] for i in sorted(set(merged_quads))]
+    try:
+        image = _load_bgr(path)
+        engine = _engine()
+        quads = [line.get("quad") for line in result]
+        for line in merged_lines:
+            found = _read_line(engine, image, line["quad"], other_quads=quads)
+            if found:
+                line["text"], line["confidence"], rotation = found
+                if rotation:
+                    line["rotation"] = rotation
+                elif "rotation" in line:
+                    line.pop("rotation", None)
+    except Exception:  # noqa: BLE001 - خواندن دوباره نباید صفحه را از کار بیندازد
+        diagnostics.log_exception("ocr.vertical.merge.reread.failed")
+    return result
+
+
+def _merge_vertical_stacks(lines: list) -> list:
+    """کادرهای هم‌ستونی که یک متن عمودی را تکه‌تکه کرده‌اند به یک کادر تبدیل می‌کند.
+
+    مدل تشخیص گاهی یک عنوان/برچسب عمودی را به دو کادر با فاصلهٔ کم می‌شکند و
+    بازخوانی هر تکه جدا می‌ماند («ZOMBIE» + «BIEKING LY.»). فقط کادرهای باریک
+    (نه خط افقی)، هم‌تراز عمودی و با فاصلهٔ خیلی کم ادغام می‌شوند تا خطوط عادی
+    گفت‌وگو که پشت سر هم می‌آیند قربانی نشوند.
+    """
+    if not lines or len(lines) <= 1:
+        return lines
+
+    def geometry(item):
+        quad = item[0]
+        pts = np.asarray(quad, dtype=np.float32)
+        if pts.shape != (4, 2):
+            return None
+        x0, x1 = float(pts[:, 0].min()), float(pts[:, 0].max())
+        y0, y1 = float(pts[:, 1].min()), float(pts[:, 1].max())
+        return x0, x1, y0, y1
+
+    items = []
+    for index, item in enumerate(lines):
+        box = geometry(item)
+        items.append(None if box is None else {"index": index, "box": box, "item": item})
+
+    merged = True
+    while merged:
+        merged = False
+        alive = [it for it in items if it is not None]
+        for i, first in enumerate(alive):
+            for second in alive[i + 1:]:
+                x0, x1, y0, y1 = first["box"]
+                bx0, bx1, by0, by1 = second["box"]
+                w, h = x1 - x0, y1 - y0
+                bw, bh = bx1 - bx0, by1 - by0
+                if w <= 0 or h <= 0 or bw <= 0 or bh <= 0:
+                    continue
+                if w > 1.8 * h or bw > 1.8 * bh:
+                    continue                      # خطِ افقی، نه ستون عمودی
+                overlap = min(x1, bx1) - max(x0, bx0)
+                if overlap < 0.7 * min(w, bw):
+                    continue                      # هم‌ستون نیستند
+                gap = max(y0, by0) - min(y1, by1)
+                if gap > max(4.0, 0.12 * min(h, bh)):
+                    continue                      # فاصلهٔ خیلی کم لازم است
+                nx0, nx1 = min(x0, bx0), max(x1, bx1)
+                ny0, ny1 = min(y0, by0), max(y1, by1)
+                if (ny1 - ny0) / max(1.0, nx1 - nx0) < 1.8:
+                    continue                      # حاصل باید یک ستون باشد
+                upper, lower = (first, second) if y0 <= by0 else (second, first)
+                quad = [[nx0, ny0], [nx1, ny0], [nx1, ny1], [nx0, ny1]]
+                text = f"{str(upper['item'][1]).strip()} {str(lower['item'][1]).strip()}".strip()
+                confidence = max(float(upper['item'][2]), float(lower['item'][2]))
+                first["box"] = (nx0, nx1, ny0, ny1)
+                first["item"] = (quad, text, confidence)
+                items[second["index"]] = None
+                merged = True
+                break
+            if merged:
+                break
+
+    result = []
+    for it in items:
+        if it is None:
+            continue
+        result.append(it["item"])
+    return result
+
+
 def _read(image, on_progress=None) -> list:
     """خطوط یک نوار/صفحه: تشخیص و خواندنِ دسته‌ای، بعد بازخوانی خط‌به‌خط.
 
@@ -1062,6 +1224,7 @@ def _read(image, on_progress=None) -> list:
     lines = [item for item in (raw or []) if isinstance(item, (list, tuple)) and len(item) == 3]
     if lines:
         lines = _merge_horizontal_lines(lines)
+        lines = _merge_vertical_stacks(lines)
         lines = _extend_punctuation_quads(lines, image)
         lines = _resolve_line_collisions(lines)
     diagnostics.log_event(
@@ -1196,6 +1359,9 @@ def is_slanted_quad(quad: list, max_angle_deg: float = 8.0) -> bool:
         dev = abs(math.degrees(angle_rad)) % 180
         if dev > 90:
             dev = 180 - dev
+        # کادر عمودی (نزدیک ۹۰ درجه) متن ۹۰ درجه است، نه افکت مایل؛ باید بماند.
+        if dev >= 82:
+            return False
         return dev > max_angle_deg
     except Exception:
         return False
@@ -1293,6 +1459,7 @@ def recognize(path: Path, on_progress: ProgressReporter | None = None) -> list[d
             before_dedupe = len(result)
             result = _dedupe(result)
             result = _merge_horizontal_lines(result)
+            result = _merge_stacked_page_lines(result, path)
             result = _resolve_line_collisions(result)
             report(0.99, 'save')
             avg_conf = round(sum(l.get('confidence', 0.0) for l in result) / max(1, len(result)), 3)
@@ -1371,6 +1538,7 @@ def recognize(path: Path, on_progress: ProgressReporter | None = None) -> list[d
     before_dedupe = len(result)
     result = _dedupe(result)
     result = _merge_horizontal_lines(result)
+    result = _merge_stacked_page_lines(result, path)
     result = _resolve_line_collisions(result)
     report(0.99, 'save')
     avg_conf = round(sum(l.get('confidence', 0.0) for l in result) / max(1, len(result)), 3)

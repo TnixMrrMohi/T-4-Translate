@@ -324,3 +324,20 @@ def test_line_reread_detects_rotated_text(monkeypatch):
     assert text == "ZOMBIE KING LV. 2"
     assert confidence >= 0.9
     assert rotation == 90.0
+
+def test_vertical_box_is_not_slanted():
+    """کادر ۹۰ درجه متن عمودی است، نه افکت مایل؛ نباید فیلتر «متن‌های کج» حذفش کند."""
+    vertical = [[210, 6089], [302, 6089], [297, 6408], [205, 6407]]
+    slanted = [[497, 0], [799, 86], [738, 337], [413, 228]]
+    assert ocr.is_slanted_quad(vertical) is False
+    assert ocr.is_slanted_quad(slanted) is True
+
+
+def test_merge_vertical_stacks_joins_split_caption():
+    """دو کادر هم‌ستونِ یک عنوان عمودیِ تکه‌شده باید یک کادر شوند."""
+    upper = ([[98, 5893], [307, 5893], [307, 6088], [98, 6088]], 'ZOMBIE', 0.99)
+    lower = ([[210, 6089], [302, 6089], [297, 6408], [205, 6407]], 'BIEKING LY.', 0.92)
+    merged = ocr._merge_vertical_stacks([upper, lower])
+    assert len(merged) == 1
+    quad = merged[0][0]
+    assert quad[0][1] == 5893 and quad[2][1] == 6408
