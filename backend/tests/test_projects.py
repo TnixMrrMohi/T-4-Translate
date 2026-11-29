@@ -189,13 +189,16 @@ def test_project_manager_chapters(temp_data_dir):
     proj = pm.create_project(name="Solo Leveling")
     proj_id = proj["id"]
 
-    # 1. Project automatically initializes with default chapter 1
+    # 1. A brand-new project has no chapters until one is downloaded or added
     chapters = pm.list_chapters(proj_id)
-    assert len(chapters) == 1
-    assert chapters[0]["chapterNumber"] == 1
-    assert chapters[0]["name"] == "چپتر ۱"
-    ch1_id = chapters[0]["id"]
-    assert proj["activeChapterId"] == ch1_id
+    assert chapters == []
+    assert proj["activeChapterId"] is None
+
+    # 1b. Add chapter 1 explicitly
+    ch1 = pm.create_chapter(proj_id, name="چپتر ۱", chapter_number=1)
+    assert ch1["chapterNumber"] == 1
+    assert ch1["name"] == "چپتر ۱"
+    ch1_id = ch1["id"]
 
     # 2. Create chapter 2
     ch2 = pm.create_chapter(proj_id, name="چپتر ۲")
@@ -245,6 +248,57 @@ def test_project_manager_chapters(temp_data_dir):
     assert chapters[0]["id"] == ch1_id
 
 
+def test_chapters_sorted_ascending_with_zero(temp_data_dir):
+    pm = ProjectManager(data_dir=temp_data_dir)
+    proj_id = pm.create_project(name="Sorting Manhwa")["id"]
+
+    pm.create_chapter(proj_id, name="Chapter 1", chapter_number=1)
+    pm.create_chapter(proj_id, name="Chapter 0", chapter_number=0)
+
+    assert [c["chapterNumber"] for c in pm.list_chapters(proj_id)] == [0, 1]
+    assert [c["chapterNumber"] for c in pm.get_project(proj_id)["chapters"]] == [0, 1]
+
+
+def test_phantom_default_chapter_is_cleaned_up(temp_data_dir):
+    pm = ProjectManager(data_dir=temp_data_dir)
+    proj_id = pm.create_project(name="Old Manhwa")["id"]
+    manifest_path = pm._get_manifest_path(proj_id)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # پروژه‌ای که نسخهٔ قدیمی خودش یک «چپتر ۱» خالی ساخته بود
+    phantom_summary = {
+        "id": "chap_01",
+        "chapterNumber": 1,
+        "name": "چپتر ۱",
+        "step": 1,
+        "totalPages": 0,
+        "donePages": 0,
+        "sourceMode": "folder",
+        "sourcePath": manifest["enPath"],
+    }
+    manifest["chapters"] = [phantom_summary]
+    manifest["activeChapterId"] = "chap_01"
+    manifest["chapterName"] = "چپتر ۱"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    pm._atomic_write_json(pm._get_chapter_path(proj_id, "chap_01"), {
+        "id": "chap_01",
+        "projectId": proj_id,
+        "chapterNumber": 1,
+        "name": "چپتر ۱",
+        "step": 1,
+        "pages": [],
+        "outFiles": [],
+        "translated": "",
+        "sourceMode": "folder",
+        "sourcePath": manifest["enPath"],
+    })
+
+    proj = pm.get_project(proj_id)
+    assert proj["chapters"] == []
+    assert proj["activeChapterId"] is None
+    assert not pm._get_chapter_path(proj_id, "chap_01").exists()
+
+
 def test_legacy_project_migration(temp_data_dir):
     pm = ProjectManager(data_dir=temp_data_dir)
     proj_dir = temp_data_dir / "projects" / "proj_legacy"
@@ -285,14 +339,20 @@ def test_chapter_api_endpoints(temp_data_dir, monkeypatch):
     assert res.status_code == 200
     proj = res.json()
     proj_id = proj["id"]
-    ch1_id = proj["activeChapterId"]
+    assert proj["activeChapterId"] is None
 
-    # 2. List chapters
+    # 2. List chapters is empty right after creation
     res = client.get(f"/api/projects/{proj_id}/chapters")
     assert res.status_code == 200
-    chaps = res.json()
-    assert len(chaps) == 1
-    assert chaps[0]["id"] == ch1_id
+    assert res.json() == []
+
+    # 2b. Create chapter 1
+    res = client.post(
+        f"/api/projects/{proj_id}/chapters",
+        json={"name": "چپتر ۱", "chapter_number": 1}
+    )
+    assert res.status_code == 200
+    ch1_id = res.json()["id"]
 
     # 3. Create chapter 2
     res = client.post(

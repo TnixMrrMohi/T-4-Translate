@@ -75,6 +75,14 @@ class ProjectManager:
     def _get_chapter_path(self, project_id: str, chapter_id: str) -> Path:
         return self._get_chapters_dir(project_id) / f"{chapter_id}.json"
 
+    def _sort_chapters(self, chapters: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """چپترها را صعودی بر اساس شماره و سپس نام طبیعی مرتب می‌کند تا چپتر ۰ همیشه اول باشد."""
+        def key(ch: Dict[str, Any]):
+            num = ch.get("chapterNumber")
+            num = num if isinstance(num, int) else 10**9
+            return (num, natural_sort_key(str(ch.get("name") or "")))
+        return sorted(chapters, key=key)
+
     def _atomic_write_json(self, path: Path, data: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.with_suffix(".tmp")
@@ -264,13 +272,58 @@ class ProjectManager:
                         except Exception:
                             pass
 
-        if updated_chapters and manifest_path.exists():
+        # حذف چپترهای خیالی: چپتری که هیچ تصویری ندارد و مسیرش خودِ پوشهٔ en است
+        # (نه یک زیرپوشهٔ چپتر) هرگز واقعاً وجود نداشته و نباید در لیست بماند.
+        en_root_resolved = en_root.resolve() if en_root.exists() else None
+
+        def _is_phantom(c: Dict[str, Any]) -> bool:
+            if c.get("totalPages") or c.get("donePages") or c.get("enCount") or c.get("faCount"):
+                return False
+            if c.get("outFiles") or c.get("translated"):
+                return False
+            src = c.get("sourcePath")
+            if not src or en_root_resolved is None:
+                return False
+            try:
+                if Path(src).resolve() != en_root_resolved:
+                    return False
+            except Exception:
+                return False
+            # اگر خود فایل چپتر داده‌ای داشته باشد، واقعی است و پاک نمی‌شود
+            ch_path = self._get_chapter_path(project_id, c.get("id", ""))
+            if ch_path.exists():
+                try:
+                    raw_ch = json.loads(ch_path.read_text(encoding="utf-8"))
+                except Exception:
+                    return False
+                if raw_ch.get("pages") or raw_ch.get("outFiles") or raw_ch.get("translated"):
+                    return False
+            return True
+
+        phantoms = [c for c in updated_chapters if _is_phantom(c)]
+        if phantoms:
+            phantom_ids = {c.get("id") for c in phantoms}
+            for c in phantoms:
+                try:
+                    self._get_chapter_path(project_id, c["id"]).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            updated_chapters = [c for c in updated_chapters if c.get("id") not in phantom_ids]
+            if current_manifest.get("activeChapterId") in phantom_ids:
+                current_manifest["activeChapterId"] = updated_chapters[0]["id"] if updated_chapters else None
+
+        updated_chapters = self._sort_chapters(updated_chapters)
+
+        if manifest_path.exists():
             current_manifest["chapters"] = updated_chapters
             current_manifest["storagePath"] = str(storage_root)
             current_manifest["enPath"] = str(en_root)
             current_manifest["faPath"] = str(fa_root)
             if not current_manifest.get("activeChapterId") and updated_chapters:
                 current_manifest["activeChapterId"] = updated_chapters[0]["id"]
+            if not updated_chapters:
+                current_manifest.pop("chapterName", None)
+                current_manifest.pop("chapterNumber", None)
             current_manifest["updatedAt"] = now_iso
             self._atomic_write_json(manifest_path, current_manifest)
 
@@ -392,49 +445,20 @@ class ProjectManager:
 
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        # هر پروژه با یک چپتر پیش‌فرض شروع می‌شود تا جادوگر همیشه چپتر فعال داشته باشد
-        ch_id = "chap_01"
+        # پروژه بدون چپتر ساخته می‌شود؛ چپترها فقط وقتی ثبت می‌شوند که واقعاً دانلود یا اضافه شوند
         project_settings = settings or {
             "promoAction": "replace",
             "filterSlanted": True,
             "quality": 90,
         }
-        default_chapter = {
-            "id": ch_id,
-            "projectId": project_id,
-            "chapterNumber": 1,
-            "name": "چپتر ۱",
-            "createdAt": now_iso,
-            "updatedAt": now_iso,
-            "step": 1,
-            "sourceMode": source_mode,
-            "sourcePath": resolved_source_path,
-            "pages": [],
-            "outFiles": [],
-            "translated": "",
-            "settings": project_settings,
-        }
-        default_chapter_summary = {
-            "id": ch_id,
-            "chapterNumber": 1,
-            "name": "چپتر ۱",
-            "createdAt": now_iso,
-            "updatedAt": now_iso,
-            "step": 1,
-            "totalPages": 0,
-            "donePages": 0,
-            "sourceMode": source_mode,
-            "sourcePath": resolved_source_path,
-        }
-
         # Initial manifest
         manifest = {
             "id": project_id,
             "name": clean_name,
             "createdAt": now_iso,
             "updatedAt": now_iso,
-            "activeChapterId": ch_id,
-            "chapters": [default_chapter_summary],
+            "activeChapterId": None,
+            "chapters": [],
             "step": 1,
             "sourceMode": source_mode,
             "sourcePath": resolved_source_path,
@@ -444,13 +468,10 @@ class ProjectManager:
             "pages": [],
             "outFiles": [],
             "translated": "",
-            "chapterName": "چپتر ۱",
-            "chapterNumber": 1,
             "settings": project_settings,
         }
         # مانیفست باید داخل خود پوشهٔ manhwa/<name>/.t4 نوشته شود تا پروژه در همان درخت پیدا شود
         self._atomic_write_json(dot_t4 / "project.json", manifest)
-        self._atomic_write_json(chapters_dir / f"{ch_id}.json", default_chapter)
 
         # Sync disk chapters if any exist in the folder already
         self.sync_project_folders(project_id, clean_name)
@@ -490,6 +511,7 @@ class ProjectManager:
                 manifest["chapterNumber"] = ch_data.get("chapterNumber", 1)
                 manifest["activeChapterId"] = target_ch_id
 
+        manifest["chapters"] = self._sort_chapters(manifest.get("chapters") or [])
         return manifest
 
     def save_project_state(self, project_id: str, state_update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -510,6 +532,20 @@ class ProjectManager:
                     pass
 
         active_ch_id = current.get("activeChapterId")
+        if not active_ch_id:
+            # پروژهٔ تازه هیچ چپتری ندارد؛ فقط وقتی کار واقعی (تصویر/ترجمه) ثبت می‌شود چپتر ساخته می‌شود
+            has_work = bool(
+                state_update.get("pages")
+                or state_update.get("translated")
+                or state_update.get("outFiles")
+                or (state_update.get("step") or 1) > 1
+            )
+            if not has_work:
+                return current
+            created = self.create_chapter(project_id)
+            active_ch_id = created.get("id")
+            self.set_active_chapter(project_id, active_ch_id)
+
         if active_ch_id:
             self.save_chapter_state(project_id, active_ch_id, state_update)
 
@@ -523,7 +559,7 @@ class ProjectManager:
         if not manifest:
             return []
         chapters = manifest.get("chapters", [])
-        return sorted(chapters, key=lambda c: c.get("chapterNumber", 0))
+        return self._sort_chapters(chapters)
 
     def create_chapter(
         self,
