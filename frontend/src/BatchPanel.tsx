@@ -261,6 +261,14 @@ export const BATCH_STEPS = [
   {id: 5, title: 'مقایسه'},
 ];
 
+/** نام نمایشی یک چپتر؛ همهٔ مراحل همان برچسب یکسان را نشان می‌دهند. */
+export function chapterLabel(chapter: {chapterNumber?: number; name?: string} | null | undefined): string {
+  if (!chapter) return 'چپتر جاری';
+  const num = chapter.chapterNumber;
+  if (typeof num === 'number') return num === 0 ? 'چپتر ۰ (پرولوگ)' : `چپتر ${num}`;
+  return chapter.name || 'چپتر جاری';
+}
+
 export const ALL_PROJECT_STEPS = [
   {stepNum: 1, title: 'انتخاب پروژه', prepStep: 1},
   {stepNum: 2, title: 'افزودن یا دانلود چپتر', prepStep: 2},
@@ -3212,7 +3220,7 @@ export function BatchPanel({
                       >
                         <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
                           <span style={{color: '#38bdf8', fontWeight: 600}}>
-                            {ch.chapterNumber === 0 ? 'چپتر ۰ (پرولوگ)' : `چپتر ${ch.chapterNumber}`}
+                            {chapterLabel(ch)}
                           </span>
                         </div>
                         <div style={{display: 'inline-flex', alignItems: 'center', gap: '6px'}}>
@@ -3340,7 +3348,7 @@ export function BatchPanel({
                     >
                       <div style={{display: 'flex', flexDirection: 'column', gap: '4px'}}>
                         <div style={{fontWeight: 700, color: isActive ? '#00ffcc' : '#f1f5f9'}}>
-                          {ch.chapterNumber === 0 ? 'چپتر ۰ (پرولوگ)' : `چپتر ${ch.chapterNumber}`}
+                          {chapterLabel(ch)}
                         </div>
                         <div>
                           {isFullyDone ? (
@@ -3432,7 +3440,7 @@ export function BatchPanel({
               {/* هدر مرحله ۴: عنوان و دکمه آغاز پردازش در بالا */}
               <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px'}}>
                 <h3 style={{margin: 0, fontSize: '1rem', color: '#f1f5f9'}}>
-                  مرحله ۴: استخراج متن و شروع ترجمه ({activeChapter?.name || 'چپتر جاری'})
+                  مرحله ۴: استخراج متن و شروع ترجمه — {chapterLabel(activeChapter)}
                 </h3>
                 <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
                   {saveStatus === 'saving' && (
