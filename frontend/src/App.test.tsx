@@ -2166,7 +2166,7 @@ describe('رفتار دکمه ریست در هدر و حالت دسته‌ای',
     // ورود به پردازش دسته‌ای
     const modeBtn = screen.getByRole('button', {name: 'پردازش دسته‌ای'});
     await user.click(modeBtn);
-    expect(within(screen.getByLabelText('پردازش دسته‌ای')).getByRole('heading', {name: /مرحله ۱: انتخاب تصویر/})).toBeInTheDocument();
+    expect(within(screen.getByLabelText('پردازش دسته‌ای')).getByRole('heading', {name: /مرحله ۱: انتخاب یا ایجاد پروژه/})).toBeInTheDocument();
 
     // کلیک روی دکمهٔ ریست هدر
     const resetBtn = screen.getByRole('button', {name: 'ریست'});
@@ -2174,8 +2174,8 @@ describe('رفتار دکمه ریست در هدر و حالت دسته‌ای',
 
     // دیالوگ alert باز می‌شود
     const alertModal = await screen.findByRole('alertdialog');
-    expect(alertModal).toHaveTextContent('ریست شد');
-    expect(alertModal).toHaveTextContent('پردازش دسته‌ای ریست شد');
+    expect(alertModal).toHaveTextContent('بازگشت به ابتدا');
+    expect(alertModal).toHaveTextContent('به صفحهٔ انتخاب یا ایجاد پروژه بازگشتید');
   });
 
   it('کلیک روی ریست در حالت تک‌تصویر، دیالوگ تأیید نشان می‌دهد و کار فعلی را ریست می‌کند', async () => {
@@ -2243,6 +2243,6 @@ describe('سوئیچینگ حالت کاربری در هدر (تک‌تصویر 
     // اکنون حالت دسته‌ای فعال است
     expect(screen.getByRole('button', {name: 'پردازش دسته‌ای'})).toHaveClass('is-active');
     expect(screen.getByRole('button', {name: 'تک‌تصویر'})).not.toHaveClass('is-active');
-    expect(within(screen.getByLabelText('پردازش دسته‌ای')).getByRole('heading', {name: /مرحله ۱: انتخاب تصویر/})).toBeInTheDocument();
+    expect(within(screen.getByLabelText('پردازش دسته‌ای')).getByRole('heading', {name: /مرحله ۱: انتخاب یا ایجاد پروژه/})).toBeInTheDocument();
   });
 });

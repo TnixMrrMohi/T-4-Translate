@@ -1,5 +1,7 @@
-import {describe, expect, it, vi} from 'vitest';
-import {buildBatchText, splitBatchText} from './BatchPanel';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react';
+import React, {useState} from 'react';
+import {BatchPanel, buildBatchText, isPlainPage, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
 
 describe('قالب متن دسته‌ای', () => {
   it('متن همهٔ صفحه‌ها با تیتر ساخته و دوباره تکه می‌شود', () => {
@@ -33,22 +35,135 @@ describe('قالب متن دسته‌ای', () => {
   });
 });
 
-import {fireEvent, render, screen, waitFor} from '@testing-library/react';
-import React from 'react';
-import {BatchPanel} from './BatchPanel';
+type ChapterPageFixture = {
+  page: number;
+  name: string;
+  jobId: string;
+  revision: string;
+  text: string;
+  state: 'extracted' | 'done';
+};
+
+const PROJECT_CHAPTERS = [
+  {id: 'chap_01', name: 'چپتر ۱', chapterNumber: 1, step: 1, totalPages: 1, donePages: 0},
+  {id: 'chap_02', name: 'چپتر ۲', chapterNumber: 2, step: 1, totalPages: 0, donePages: 0},
+];
+
+/**
+ * API پروژه و چپترها را شبیه‌سازی می‌کند تا جادوگر از مرحلهٔ انتخاب پروژه تا محیط
+ * پردازش کار کند. صفحه‌های چپتر همان چیزی است که بک‌اند برای چپتر فعال برمی‌گرداند.
+ */
+function mockProjectApi(
+  chapterPages: ChapterPageFixture[] = [],
+  translated = '',
+  extra?: (url: string, init?: RequestInit) => unknown,
+) {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const extraResult = extra?.(url, init);
+    if (extraResult !== undefined) return extraResult as never;
+    if (url === '/api/projects') {
+      return {ok: true, status: 200, json: async () => [{id: 'proj_test', name: 'Solo Leveling', totalChapters: 2}]};
+    }
+    if (url === '/api/projects/proj_test') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'proj_test',
+          name: 'Solo Leveling',
+          activeChapterId: 'chap_01',
+          chapters: PROJECT_CHAPTERS,
+          pages: [],
+          step: 1,
+          sourceMode: 'folder',
+          sourcePath: '',
+        }),
+      };
+    }
+    if (url === '/api/projects/proj_test/chapters') {
+      return {ok: true, status: 200, json: async () => PROJECT_CHAPTERS};
+    }
+    if (url.startsWith('/api/projects/proj_test/chapters/chap_')) {
+      if (url.endsWith('/activate')) return {ok: true, status: 200, json: async () => ({})};
+      const chapterId = url.split('/').pop();
+      const isSecond = chapterId === 'chap_02';
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: chapterId,
+          name: isSecond ? 'چپتر ۲' : 'چپتر ۱',
+          chapterNumber: isSecond ? 2 : 1,
+          step: 1,
+          pages: isSecond ? [] : chapterPages,
+          translated: isSecond ? '' : translated,
+          outFiles: [],
+          sourcePath: '',
+        }),
+      };
+    }
+    if (url.includes('/layout')) return {ok: true, status: 200, json: async () => ({blocks: []})};
+    return {ok: true, status: 200, json: async () => ({})};
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+/** مثل هدر برنامه، پروژهٔ انتخاب‌شده را به پنل می‌دهد تا جادوگر مراحل را کامل کند. */
+function WizardHarness({
+  prompt = 'p',
+  ...rest
+}: Omit<React.ComponentProps<typeof BatchPanel>, 'prompt'> & {prompt?: string}) {
+  const [projectId, setProjectId] = useState<string | null>(null);
+  return (
+    <BatchPanel
+      {...rest}
+      prompt={prompt}
+      activeProjectId={projectId}
+      onActiveProjectChange={setProjectId}
+    />
+  );
+}
+
+/** جادوگر جدید: انتخاب پروژه ← افزودن چپتر ← انتخاب چپتر ← محیط پردازش تصاویر */
+async function openWorkspace(chapterNumber: 1 | 2 = 1) {
+  fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+  fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
+  fireEvent.click(await screen.findByText(`چپتر ${chapterNumber}`));
+  await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن و شروع ترجمه/});
+}
+
+/** رفتن به یکی از پنج مرحلهٔ پردازش با ستون مراحل */
+function gotoBatchStep(index: number, title: string) {
+  if (!screen.queryByRole('complementary', {name: 'مراحل پردازش دسته‌ای'})) {
+    fireEvent.click(screen.getByRole('button', {name: /نمایش مراحل/}));
+  }
+  fireEvent.click(screen.getByRole('button', {name: new RegExp(`${index}\\s*${title}`)}));
+}
 
 describe('ناحیهٔ انداختن تصویر', () => {
   const png = (name: string) => new File(['x'], name, {type: 'image/png'});
 
-  it('کادر آپلود دسته‌ای با متن سادهٔ انتخاب فولدر یا رها کردن تصاویر و ورودی فولدر نمایش داده می‌شود', () => {
-    render(<BatchPanel onClose={() => {}} prompt="p" />);
+  beforeEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it('کادر آپلود دسته‌ای با متن سادهٔ انتخاب فولدر یا رها کردن تصاویر و ورودی فولدر نمایش داده می‌شود', async () => {
+    mockProjectApi();
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+
     expect(screen.getByText(/انتخاب فولدر یا رها کردن تصاویر/i)).toBeInTheDocument();
     const folderInput = screen.getByLabelText('انتخاب فولدر');
     expect(folderInput).toHaveAttribute('webkitdirectory', '');
   });
 
-  it('تصویرهای انداخته‌شده اضافه و مرتب می‌شوند و فایل غیرتصویر رد می‌شود', () => {
-    render(<BatchPanel onClose={() => {}} prompt="p" />);
+  it('تصویرهای انداخته‌شده اضافه و مرتب می‌شوند و فایل غیرتصویر رد می‌شود', async () => {
+    mockProjectApi();
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+
     const zone = screen.getByRole('button', {name: 'ناحیهٔ انداختن یا چسباندن تصویرها'});
     fireEvent.drop(zone, {dataTransfer: {files: [png('10.png'), png('2.png')]}});
     expect(screen.getByText('2 تصویر انتخاب شد.')).toBeInTheDocument();
@@ -58,11 +173,13 @@ describe('ناحیهٔ انداختن تصویر', () => {
     expect(screen.getAllByText('فقط تصویر PNG، JPG یا WebP پذیرفته می‌شود.')[0]).toBeInTheDocument();
   });
 
-  it('در کارت دکمهٔ ریست داخلی وجود ندارد و سیگنال ریست از هدر همهٔ فایل‌ها و حافظه را پاک می‌کند', () => {
+  it('در کارت دکمهٔ ریست داخلی وجود ندارد و سیگنال ریست از هدر همهٔ فایل‌ها و حافظه را پاک می‌کند', async () => {
     let resetDone = false;
+    mockProjectApi();
     const {rerender} = render(
-      <BatchPanel onClose={() => {}} prompt="p" onReset={() => {resetDone = true;}} />
+      <WizardHarness onClose={() => {}} onReset={() => {resetDone = true;}} />
     );
+    await openWorkspace();
     expect(screen.queryByRole('button', {name: 'ریست پردازش دسته‌ای'})).not.toBeInTheDocument();
 
     const zone = screen.getByRole('button', {name: 'ناحیهٔ انداختن یا چسباندن تصویرها'});
@@ -72,17 +189,19 @@ describe('ناحیهٔ انداختن تصویر', () => {
 
     // ارسال سیگنال ریست از هدر برنامه
     rerender(
-      <BatchPanel onClose={() => {}} prompt="p" resetSignal={1} onReset={() => {resetDone = true;}} />
+      <WizardHarness onClose={() => {}} resetSignal={1} onReset={() => {resetDone = true;}} />
     );
-    expect(screen.queryByText('2 تصویر انتخاب شد.')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', {name: 'استخراج متن'})).not.toBeInTheDocument();
-    expect(resetDone).toBe(true);
+    // ریست ابتدا وضعیت را روی دیسک ذخیره می‌کند، بنابراین پاک‌سازی بعد از پاسخ سرور انجام می‌شود
+    await waitFor(() => {
+      expect(screen.queryByText('2 تصویر انتخاب شد.')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', {name: 'استخراج متن'})).not.toBeInTheDocument();
+      expect(resetDone).toBe(true);
+    });
   });
 
   it('دکمهٔ استخراج متن نام کوتاه دارد و دکمهٔ لغو پردازش همراه با پروگرس‌بار عملیات را کنسل می‌کند', async () => {
-    const origFetch = globalThis.fetch;
-    let resolveJob: ((val: unknown) => void) | null = null;
-    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+    let resolveJob: (() => void) | null = null;
+    mockProjectApi([], '', url => {
       if (url.startsWith('/api/jobs')) {
         return new Promise(resolve => {
           resolveJob = () => resolve({
@@ -92,14 +211,11 @@ describe('ناحیهٔ انداختن تصویر', () => {
           });
         });
       }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        json: async () => ({}),
-      });
+      return undefined;
     });
 
-    render(<BatchPanel onClose={() => {}} prompt="p" />);
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
     const zone = screen.getByRole('button', {name: 'ناحیهٔ انداختن یا چسباندن تصویرها'});
     fireEvent.drop(zone, {dataTransfer: {files: [png('1.png')]}});
     const extractBtn = screen.getByRole('button', {name: 'استخراج متن'});
@@ -120,8 +236,6 @@ describe('ناحیهٔ انداختن تصویر', () => {
     await waitFor(() => {
       expect(screen.getByText(/عملیات استخراج متن متوقف شد/i)).toBeInTheDocument();
     });
-
-    globalThis.fetch = origFetch;
   });
 
   it('کلیک روی کپی با پرامپت بازخورد بصری «کپی شد ✓» می‌دهد', async () => {
@@ -132,16 +246,16 @@ describe('ناحیهٔ انداختن تصویر', () => {
       configurable: true,
     });
 
-    localStorage.setItem('t4-batch-v2', JSON.stringify({
-      pages: [
-        {page: 1, name: '1.png', jobId: 'j1', revision: 'r1', text: '[1] Hello', state: 'extracted'},
-      ],
-      files: [{name: '1.png', pieces: [{jobId: 'j1', top: 0, bottom: 100}]}],
-      translated: '',
-    }));
+    mockProjectApi(
+      [{page: 1, name: '1.png', jobId: 'j1', revision: 'r1', text: '[1] Hello', state: 'extracted'}],
+      '',
+    );
 
-    render(<BatchPanel onClose={() => {}} prompt="TRANSLATE_PROMPT" />);
-    const copyPromptBtn = screen.getByRole('button', {name: 'کپی با پرامپت'});
+    render(<WizardHarness onClose={() => {}} prompt="TRANSLATE_PROMPT" />);
+    await openWorkspace();
+    gotoBatchStep(2, 'ترجمهٔ فارسی');
+
+    const copyPromptBtn = await screen.findByRole('button', {name: 'کپی با پرامپت'});
     expect(copyPromptBtn).toBeInTheDocument();
 
     fireEvent.click(copyPromptBtn);
@@ -156,23 +270,18 @@ describe('ناحیهٔ انداختن تصویر', () => {
       value: origClipboard,
       configurable: true,
     });
-    localStorage.removeItem('t4-batch-v2');
   });
 
   it('در مرحلهٔ ۲ در کارت اصلی باکسی پیوسته از همهٔ تصاویر فصل با پیش‌نمایش OCR و قابلیت زوم نمایش داده می‌شود', async () => {
-    localStorage.setItem('t4-batch-v2', JSON.stringify({
-      pages: [
-        {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
-        {page: 2, name: 'page2.png', jobId: 'job-p2', revision: 'r2', text: '[1] Line 2', state: 'extracted'},
-      ],
-      files: [
-        {name: 'page1.png', pieces: [{jobId: 'job-p1', top: 0, bottom: 500}]},
-        {name: 'page2.png', pieces: [{jobId: 'job-p2', top: 0, bottom: 500}]},
-      ],
-      translated: '',
-    }));
+    mockProjectApi([
+      {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
+      {page: 2, name: 'page2.png', jobId: 'job-p2', revision: 'r2', text: '[1] Line 2', state: 'extracted'},
+    ]);
 
-    render(<BatchPanel onClose={() => {}} prompt="p" />);
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(2, 'ترجمهٔ فارسی');
+
     // سایدبار نباید پیش‌نمایش داشته باشد
     expect(document.querySelector('.sidebar .sidebar-previews')).toBeNull();
 
@@ -218,47 +327,43 @@ describe('ناحیهٔ انداختن تصویر', () => {
     // بستن مودال با کلید Escape
     fireEvent.keyDown(window, {key: 'Escape'});
     expect(screen.queryByRole('dialog', {name: 'پیش‌نمایش پیوستهٔ کادرهای OCR فصل'})).not.toBeInTheDocument();
-
-    localStorage.removeItem('t4-batch-v2');
   });
 
   it('در مرحلهٔ ۲ تنظیمات واترمارک و متن‌های کج با کلیک عوض شده و درخواست مناسب ارسال می‌شود', async () => {
-    localStorage.setItem('t4-batch-v2', JSON.stringify({
-      pages: [
-        {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
-      ],
-      files: [{name: 'page1.png', pieces: [{jobId: 'job-p1', top: 0, bottom: 500}]}],
-      translated: '',
-    }));
-
     const fetchCalls: {url: string; body?: any}[] = [];
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      let parsedBody: any = undefined;
-      if (typeof init?.body === 'string') {
-        try { parsedBody = JSON.parse(init.body); } catch {}
-      }
-      fetchCalls.push({url, body: parsedBody});
-      if (url.includes('/translation-source')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            revision: 'rev-updated',
-            items: [{number: 1, text: 'Line updated'}],
-          }),
-        };
-      }
-      if (url.includes('/ocr-settings')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ok: true, filterSlanted: parsedBody?.filterSlanted ?? true}),
-        };
-      }
-      return {ok: true, status: 200, json: async () => ({})};
-    }));
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'}],
+      '',
+      (url, init) => {
+        let parsedBody: any = undefined;
+        if (typeof init?.body === 'string') {
+          try { parsedBody = JSON.parse(init.body); } catch {}
+        }
+        fetchCalls.push({url, body: parsedBody});
+        if (url.includes('/translation-source')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              revision: 'rev-updated',
+              items: [{number: 1, text: 'Line updated'}],
+            }),
+          };
+        }
+        if (url.includes('/ocr-settings')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ok: true, filterSlanted: parsedBody?.filterSlanted ?? true}),
+          };
+        }
+        return undefined;
+      },
+    );
 
-    render(<BatchPanel onClose={() => {}} prompt="p" />);
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(2, 'ترجمهٔ فارسی');
 
     // وجود هر دو تنظیم
     expect(screen.getByRole('group', {name: 'رفتار متن تبلیغاتی'})).toBeInTheDocument();
@@ -281,26 +386,19 @@ describe('ناحیهٔ انداختن تصویر', () => {
       expect(fetchCalls.some(c => c.url.includes('/ocr-settings') && c.body?.filterSlanted === false)).toBe(true);
     });
     expect(localStorage.getItem('t4-filter-slanted')).toBe('false');
-
-    vi.unstubAllGlobals();
-    localStorage.removeItem('t4-batch-v2');
-    localStorage.removeItem('t4-promo');
-    localStorage.removeItem('t4-filter-slanted');
   });
 
-  it('در مرحلهٔ ۳ دکمه‌های متناقض و متن‌های توضیحی اضافه حذف شده و دکمه‌های اقدام مانند حالت تک‌تصویر همسان هستند', () => {
-    localStorage.setItem('t4-batch-v2', JSON.stringify({
-      pages: [
-        {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
-      ],
-      files: [{name: 'page1.png', pieces: [{jobId: 'job-p1', top: 0, bottom: 500}]}],
-      translated: '=== 001 | page1.png ===\n[1] ترجمه',
-    }));
+  it('در مرحلهٔ ۳ دکمه‌های متناقض و متن‌های توضیحی اضافه حذف شده و دکمه‌های اقدام مانند حالت تک‌تصویر همسان هستند', async () => {
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'}],
+      '=== 001 | page1.png ===\n[1] ترجمه',
+    );
 
-    render(<BatchPanel onClose={() => {}} prompt="p" />);
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(3, 'پاک‌سازی');
 
-    // قبلاً ترجمه وجود داشته بنابراین مستقیماً در مرحله ۳ است
-    expect(screen.getByRole('heading', {name: 'مرحله ۳: پاک‌سازی'})).toBeInTheDocument();
+    expect(await screen.findByRole('heading', {name: 'مرحله ۳: پاک‌سازی'})).toBeInTheDocument();
 
     // هیچ پاراگراف توضیحی پر سر و صدایی نباید باشد
     expect(document.querySelector('.wizard-help')).toBeNull();
@@ -326,22 +424,20 @@ describe('ناحیهٔ انداختن تصویر', () => {
     // دکمه‌های ناوبری پایین کارت
     expect(screen.getByRole('button', {name: '→ مرحلهٔ قبل: ترجمهٔ فارسی'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ادامه و درج ترجمه ←'})).toBeInTheDocument();
-
-    localStorage.removeItem('t4-batch-v2');
   });
 
-  it('مراحل ۲ و ۴ دکمه‌های ناوبری همسان با حالت تک‌تصویر دارند', () => {
-    localStorage.setItem('t4-batch-v2', JSON.stringify({
-      pages: [
-        {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'done'},
-      ],
-      files: [{name: 'page1.png', pieces: [{jobId: 'job-p1', top: 0, bottom: 500}]}],
-      translated: '=== 001 | page1.png ===\n[1] ترجمه',
-    }));
+  it('مراحل ۲ و ۴ دکمه‌های ناوبری همسان با حالت تک‌تصویر دارند', async () => {
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'done'}],
+      '=== 001 | page1.png ===\n[1] ترجمه',
+    );
 
-    const {rerender} = render(<BatchPanel onClose={() => {}} prompt="p" />);
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+
     // صفحه با state done مستقیماً در مرحله ۵ باز می‌شود
-    expect(screen.getByRole('heading', {name: 'مرحله ۵: مقایسه'})).toBeInTheDocument();
+    gotoBatchStep(5, 'مقایسه');
+    expect(await screen.findByRole('heading', {name: 'مرحله ۵: مقایسه'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'بزرگ‌نمایی خروجی فصل'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ویرایش مجدد ترجمه'})).toBeInTheDocument();
 
@@ -350,19 +446,13 @@ describe('ناحیهٔ انداختن تصویر', () => {
     expect(screen.getByRole('heading', {name: 'مرحله ۲: ترجمهٔ فارسی'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ذخیرهٔ ترجمه و ادامه ←'})).toBeInTheDocument();
 
-    // رفتن به مرحلهٔ ۴ از سایدبار
-    fireEvent.click(screen.getByRole('button', {name: /نمایش مراحل/}));
-    const step4Btn = screen.getByRole('button', {name: /[4۴]?\s*درج ترجمه/});
-    fireEvent.click(step4Btn);
+    // رفتن به مرحلهٔ ۴ از ستون مراحل
+    gotoBatchStep(4, 'درج ترجمه');
     expect(screen.getByRole('heading', {name: 'مرحله ۴: درج ترجمه'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'بزرگ‌نمایی تصویرهای ترجمه‌شده'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ادامه به مقایسه و خروجی ←'})).toBeInTheDocument();
-
-    localStorage.removeItem('t4-batch-v2');
   });
 });
-
-import {isPlainPage} from './BatchPanel';
 
 describe('صفحه‌های بدون متن', () => {
   it('در فهرست ترجمه نمی‌آیند و بدون ترجمه «آماده» حساب می‌شوند', () => {
@@ -377,8 +467,6 @@ describe('صفحه‌های بدون متن', () => {
     expect(text).toContain('=== 002 | b.png ===');
   });
 });
-
-import {STAGES, stage, withMemoryRetry} from './BatchPanel';
 
 describe('مرحله‌های دسته‌ای و تلاش دوباره', () => {
   it('هر مرحله کد و نام یکتا دارد', () => {
@@ -408,83 +496,49 @@ describe('مرحله‌های دسته‌ای و تلاش دوباره', () => {
 });
 
 describe('مدیریت چندچپتری در BatchPanel', () => {
-  it('کنترل‌های چپتر (سلکت و دکمه چپتر جدید) رندر می‌شوند و امکان سوئیچ دارند', async () => {
-    const mockProject = {
-      id: 'proj_manga',
-      name: 'Solo Leveling',
-      activeChapterId: 'chap_01',
-      chapters: [
-        {id: 'chap_01', name: 'چپتر ۱', chapterNumber: 1, step: 2, totalPages: 5},
-        {id: 'chap_02', name: 'چپتر ۲', chapterNumber: 2, step: 1, totalPages: 0},
-      ],
-      pages: [
-        {page: 1, name: 'p1.png', jobId: 'j1', revision: 'r1', text: '[1] Hi', state: 'extracted'},
-      ],
-      step: 2,
-    };
+  beforeEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
 
-    const mockChapter2 = {
-      id: 'chap_02',
-      name: 'چپتر ۲',
-      chapterNumber: 2,
-      step: 1,
-      pages: [],
-      translated: '',
-      outFiles: [],
-    };
+  it('چپترهای پروژه در مرحله ۳ فهرست می‌شوند و انتخاب هر کدام آن را فعال می‌کند', async () => {
+    const fetchMock = mockProjectApi();
 
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === '/api/projects/proj_manga') {
-        return {ok: true, json: async () => mockProject};
-      }
-      if (url === '/api/projects/proj_manga/chapters/chap_02/activate') {
-        return {ok: true, json: async () => ({ok: true})};
-      }
-      if (url === '/api/projects/proj_manga/chapters/chap_02') {
-        return {ok: true, json: async () => mockChapter2};
-      }
-      if (url === '/api/projects/proj_manga/chapters') {
-        return {ok: true, json: async () => mockProject.chapters};
-      }
-      return {ok: true, json: async () => ({})};
-    }));
+    render(<WizardHarness onClose={() => {}} />);
 
-    render(
-      <BatchPanel
-        onClose={() => {}}
-        prompt="p"
-        activeProjectId="proj_manga"
-      />
-    );
+    // مرحله ۱: انتخاب پروژه
+    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
 
-    await waitFor(() => {
-      expect(screen.getByText('Solo Leveling')).toBeInTheDocument();
-      expect(screen.getByLabelText('انتخاب چپتر')).toBeInTheDocument();
-      expect(screen.getByRole('button', {name: /\+ چپتر جدید/i})).toBeInTheDocument();
-    });
+    // مرحله ۲: افزودن یا دانلود چپتر
+    expect(await screen.findByRole('heading', {name: /مرحله ۲: افزودن یا دانلود چپترها/})).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: /دانلود خودکار از آدرس اینترنتی/})).toBeInTheDocument();
 
-    const select = screen.getByLabelText('انتخاب چپتر') as HTMLSelectElement;
-    expect(select.value).toBe('chap_01');
+    fireEvent.click(screen.getByRole('button', {name: /ادامه به مرحله ۳/}));
 
-    fireEvent.change(select, {target: {value: 'chap_02'}});
+    // مرحله ۳: هر دو چپتر (۱ و ۲) با امکان انتخاب رندر می‌شوند
+    expect(await screen.findByRole('heading', {name: /مرحله ۳: انتخاب چپتر/})).toBeInTheDocument();
+    expect(screen.getByText('چپتر 1')).toBeInTheDocument();
+    expect(screen.getByText('چپتر 2')).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(select.value).toBe('chap_02');
-    });
+    // سوئیچ به چپتر ۲
+    fireEvent.click(screen.getByText('چپتر 2'));
+
+    await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن و شروع ترجمه/});
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url) === '/api/projects/proj_test/chapters/chap_02/activate'),
+    ).toBe(true);
   });
 
   it('دکمهٔ قالب پرامپت مدال مدیریت قالب را باز می‌کند و امکان ذخیره و شخصی‌سازی پرامپت وجود دارد', async () => {
-    localStorage.setItem('t4-batch-v2', JSON.stringify({
-      pages: [
-        {page: 1, name: '1.png', jobId: 'j1', revision: 'r1', text: '[1] Test', state: 'extracted'},
-      ],
-      files: [{name: '1.png', pieces: [{jobId: 'j1', top: 0, bottom: 100}]}],
-      translated: '',
-    }));
+    mockProjectApi([
+      {page: 1, name: '1.png', jobId: 'j1', revision: 'r1', text: '[1] Test', state: 'extracted'},
+    ]);
 
-    render(<BatchPanel onClose={() => {}} prompt="FALLBACK_PROMPT" />);
+    render(<WizardHarness onClose={() => {}} prompt="FALLBACK_PROMPT" />);
+    await openWorkspace();
+    gotoBatchStep(2, 'ترجمهٔ فارسی');
 
-    const promptBtn = screen.getByRole('button', {name: /قالب پرامپت/i});
+    const promptBtn = await screen.findByRole('button', {name: /قالب پرامپت/i});
     expect(promptBtn).toBeInTheDocument();
 
     fireEvent.click(promptBtn);
@@ -500,8 +554,5 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     fireEvent.click(saveBtn);
 
     expect(localStorage.getItem('t4-prompt-template')).toBe('CUSTOM_TEMPLATE_FOR_TEST');
-
-    localStorage.removeItem('t4-prompt-template');
-    localStorage.removeItem('t4-batch-v2');
   });
 });

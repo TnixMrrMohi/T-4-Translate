@@ -1417,7 +1417,7 @@ export function BatchPanel({
     if (picker.current) {
       picker.current.value = '';
     }
-    showToast('اطلاعات ذخیره شد و به مرحله ۱ بازگشتید ✓');
+    // پیام ریست را میزبان (هدر برنامه یا فراخوان) نشان می‌دهد؛ اینجا پاپ‌آپ دومی باز نمی‌کنیم.
     onReset?.();
   };
 
@@ -3244,7 +3244,7 @@ export function BatchPanel({
                               color: '#fbbf24',
                               border: '1px solid rgba(245, 158, 11, 0.3)',
                             }}>
-                              FA ● (در حال کار)
+                              FA ●
                             </span>
                           ) : (
                             <span style={{
@@ -3259,7 +3259,7 @@ export function BatchPanel({
                               color: '#f87171',
                               border: '1px solid rgba(239, 68, 68, 0.3)',
                             }}>
-                              FA ✗ (ترجمه نشده)
+                              FA ✗
                             </span>
                           )}
                         </div>
@@ -3356,7 +3356,7 @@ export function BatchPanel({
                               color: '#34d399',
                               border: '1px solid rgba(16, 185, 129, 0.3)',
                             }}>
-                              FA ✓ (کامل)
+                              FA ✓
                             </span>
                           ) : isInProgress ? (
                             <span style={{
@@ -3371,7 +3371,7 @@ export function BatchPanel({
                               color: '#fbbf24',
                               border: '1px solid rgba(245, 158, 11, 0.3)',
                             }}>
-                              FA ● (در حال کار)
+                              FA ●
                             </span>
                           ) : (
                             <span style={{
@@ -3386,7 +3386,7 @@ export function BatchPanel({
                               color: '#f87171',
                               border: '1px solid rgba(239, 68, 68, 0.3)',
                             }}>
-                              FA ✗ (ترجمه نشده)
+                              FA ✗
                             </span>
                           )}
                         </div>
