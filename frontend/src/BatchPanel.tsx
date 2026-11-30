@@ -260,7 +260,7 @@ export const ALL_PROJECT_STEPS = [
   {stepNum: 1, title: 'انتخاب پروژه', prepStep: 1},
   {stepNum: 2, title: 'افزودن یا دانلود چپتر', prepStep: 2},
   {stepNum: 3, title: 'انتخاب چپتر', prepStep: 3},
-  {stepNum: 4, title: 'انتخاب تصویر و شروع', prepStep: 4, batchStep: 1},
+  {stepNum: 4, title: 'استخراج متن', prepStep: 4, batchStep: 1},
   {stepNum: 5, title: 'ترجمهٔ فارسی', prepStep: 4, batchStep: 2},
   {stepNum: 6, title: 'پاک‌سازی', prepStep: 4, batchStep: 3},
   {stepNum: 7, title: 'درج ترجمه', prepStep: 4, batchStep: 4},
@@ -915,6 +915,7 @@ export function BatchPanel({
   const activeChapter = chapters.find(c => c.id === activeChapterId) || null;
   const [chapterCreateOpen, setChapterCreateOpen] = useState(false);
   const [folderFiles, setFolderFiles] = useState<Array<{name: string; path: string; size: number; extension: string}>>([]);
+  const [chapterFilesLoading, setChapterFilesLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | ''>('');
   const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const saveTimeoutRef = useRef<number | null>(null);
@@ -1030,8 +1031,9 @@ export function BatchPanel({
   const scanFolderFiles = async (sourcePath?: string | null) => {
     if (!sourcePath) {
       setFolderFiles([]);
-      return;
+      return [];
     }
+    setChapterFilesLoading(true);
     try {
       const res = await fetch('/api/projects/scan-folder', {
         method: 'POST',
@@ -1040,19 +1042,36 @@ export function BatchPanel({
       });
       if (!res.ok) {
         setFolderFiles([]);
-        return;
+        return [];
       }
       const data = await res.json();
-      setFolderFiles(Array.isArray(data.files) ? data.files : []);
+      const files = Array.isArray(data.files) ? data.files : [];
+      setFolderFiles(files);
+      return files;
     } catch {
       setFolderFiles([]);
+      return [];
+    } finally {
+      setChapterFilesLoading(false);
     }
   };
 
-  const handleSwitchChapter = async (targetChapterId: string) => {
-    if (!activeProjectId) return;
+  /** ورود به مرحلهٔ ۴ فقط وقتی مجاز است که چپتر تصویر داشته باشد. */
+  const enterStep4 = async (chapterId: string): Promise<boolean> => {
+    const fileCount = await handleSwitchChapter(chapterId);
+    if (fileCount === 0) {
+      showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
+      return false;
+    }
+    setPrepStep(4);
+    return true;
+  };
+
+  const handleSwitchChapter = async (targetChapterId: string): Promise<number> => {
+    if (!activeProjectId) return 0;
     setActiveChapterId(targetChapterId);
     setFolderFiles([]);
+    let fileCount = 0;
     try {
       await fetch(`/api/projects/${activeProjectId}/chapters/${targetChapterId}/activate`, {method: 'POST'});
       const res = await fetch(`/api/projects/${activeProjectId}/chapters/${targetChapterId}`);
@@ -1061,15 +1080,16 @@ export function BatchPanel({
         setPages(ch.pages || []);
         setTranslated(ch.translated || '');
         setOutFiles(ch.outFiles || []);
-        // انتخاب چپتر همیشه از مرحلهٔ ۴ (انتخاب تصویر و شروع) آغاز می‌شود؛ مرحلهٔ ذخیره‌شدهٔ
+        // انتخاب چپتر همیشه از مرحلهٔ ۴ (استخراج متن) آغاز می‌شود؛ مرحلهٔ ذخیره‌شدهٔ
         // چپتر پرش نمی‌کند تا کاربر خودش مرحله‌ها را یکی‌یکی طی کند.
         setBatchStep(1);
         setChapterVersion(Date.now());
-        await scanFolderFiles(ch.sourcePath);
+        fileCount = (await scanFolderFiles(ch.sourcePath)).length;
       }
     } catch (e) {
       console.error('Failed to switch chapter:', e);
     }
+    return fileCount;
   };
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
@@ -1158,6 +1178,21 @@ export function BatchPanel({
       ignore = true;
     };
   }, [activeProjectId]);
+
+  // مرحلهٔ ۴ فقط با چپتری باز می‌شود که تصویر (یا استخراج قبلی) داشته باشد؛
+  // وگرنه با پیام خطا به مرحلهٔ ۳ برمی‌گردیم تا چپتر دیگری انتخاب شود.
+  useEffect(() => {
+    if (prepStep !== 4 || busy || chapterFilesLoading) return;
+    if (!activeChapterId) {
+      showToast('هیچ چپتری انتخاب نشده است؛ ابتدا از مرحلهٔ ۳ یک چپتر انتخاب کنید.');
+      setPrepStep(3);
+      return;
+    }
+    if (folderFiles.length === 0 && pages.length === 0) {
+      showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
+      setPrepStep(3);
+    }
+  }, [prepStep, busy, chapterFilesLoading, folderFiles.length, pages.length, activeChapterId]);
 
   // ذخیرهٔ خودکار وضعیت روی دیسک در پروژهٔ فعال
   useEffect(() => {
@@ -2664,7 +2699,13 @@ export function BatchPanel({
                 <button
                   type="button"
                   className={`step-item is-${row.state}`}
-                  onClick={() => setBatchStep(row.stepNumber)}
+                  onClick={() => {
+                    if (row.item.stepNum === 4 && folderFiles.length === 0 && pages.length === 0) {
+                      showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
+                      return;
+                    }
+                    setBatchStep(row.stepNumber);
+                  }}
                   disabled={!row.canGo}
                   aria-current={row.state === 'current' ? 'step' : undefined}
                   title={row.state === 'locked' ? 'برای باز شدن این مرحله، مرحلهٔ قبل را کامل کنید' : row.item.title}
@@ -3591,10 +3632,7 @@ export function BatchPanel({
                     <div
                       key={ch.id}
                       className={`batch-chapter-card-btn ${isActive ? 'is-active' : ''}`}
-                      onClick={async () => {
-                        await handleSwitchChapter(ch.id);
-                        setPrepStep(4);
-                      }}
+                      onClick={() => void enterStep4(ch.id)}
                     >
                       <div style={{display: 'flex', flexDirection: 'column', gap: '4px'}}>
                         <div style={{fontWeight: 700, color: isActive ? '#00ffcc' : '#f1f5f9'}}>
@@ -3654,10 +3692,9 @@ export function BatchPanel({
                           type="button"
                           className="ghost small"
                           style={{padding: '2px 8px', fontSize: '0.75rem'}}
-                          onClick={async event => {
+                          onClick={event => {
                             event.stopPropagation();
-                            await handleSwitchChapter(ch.id);
-                            setPrepStep(4);
+                            void enterStep4(ch.id);
                           }}
                         >
                           ورود ↗
@@ -3693,13 +3730,9 @@ export function BatchPanel({
                 <button
                   type="button"
                   className="batch-btn-compact primary"
-                  onClick={async () => {
-                    // قبل از ورود، فایل‌های همان چپتر بارگذاری می‌شود.
-                    await handleSwitchChapter(activeChapterId);
-                    setPrepStep(4);
-                  }}
+                  onClick={() => void enterStep4(activeChapterId)}
                 >
-                  ورود به مرحله ۴: استخراج متن و ترجمه ←
+                  ورود به مرحله ۴: استخراج متن ←
                 </button>
               )}
             </div>
@@ -3713,7 +3746,7 @@ export function BatchPanel({
               {/* هدر مرحله ۴: عنوان و دکمه آغاز پردازش در بالا */}
               <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px'}}>
                 <h3 style={{margin: 0, fontSize: '1rem', color: '#f1f5f9'}}>
-                  مرحله ۴: استخراج متن و شروع ترجمه — {chapterLabel(activeChapter)}
+                  مرحله ۴: استخراج متن — {chapterLabel(activeChapter)}
                 </h3>
                 <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
                   {saveStatus === 'saving' && (
