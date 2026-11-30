@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {ChapterPage} from './ChapterPage';
 import {ChapterCreateModal} from './ChapterCreateModal';
 import {ManualCleanOverlay, SelectionInfo} from './ManualCleanOverlay';
+import {OcrBoxEditor} from './OcrBoxEditor';
 import {Overlay} from './Overlay';
 import {copyToClipboard} from './clipboard';
 import {chapterLabel} from './chapterLabel';
@@ -325,6 +326,7 @@ function BatchOcrModal({
   fontsList = [],
   onPageCleaned,
   onCleanDone,
+  onGeometryDirty,
 }: {
   open: boolean;
   onClose: () => void;
@@ -334,9 +336,13 @@ function BatchOcrModal({
   fontsList?: Array<{id: string; name: string}>;
   onPageCleaned?: (jobId: string) => void;
   onCleanDone?: () => void;
+  /** کادرهای یک صفحه دستی عوض شد (dirty) یا آن صفحه با کادر تازه بازسازی شد. */
+  onGeometryDirty?: (jobId: string, dirty: boolean) => void;
 }) {
   const [zoom, setZoom] = useState(0.4);
   const [fit, setFit] = useState(false);
+  // ویرایش دستی کادرهای آبی (خط) و قرمز (بالن) روی تصویر بدون کادر.
+  const [boxEditing, setBoxEditing] = useState(false);
   const [modalTool, setModalTool] = useState<'brush' | 'box' | 'patch' | 'text' | 'none'>('none');
   const [modalBrushSize, setModalBrushSize] = useState(35);
   const [modalSelection, setModalSelection] = useState<SelectionInfo | null>(null);
@@ -356,6 +362,7 @@ function BatchOcrModal({
     if (open) {
       setZoom(0.4);
       setFit(false);
+      setBoxEditing(false);
       setModalTool('none');
       setModalSelection(null);
       setModalClearSignal(c => c + 1);
@@ -720,9 +727,20 @@ function BatchOcrModal({
           <button type="button" onClick={zoomOut} disabled={zoom <= FIRST_ZOOM + 1e-9} aria-label="کوچک‌تر">−</button>
           <span className="modal-zoom" aria-live="polite">{`${Math.round(zoom * 100)}٪`}</span>
           <button type="button" onClick={zoomIn} disabled={zoom >= LAST_ZOOM - 1e-9} aria-label="بزرگ‌تر">+</button>
+          {kind === 'ocr' && (
+            <button type="button" className={boxEditing ? 'ocr' : 'ghost'} aria-pressed={boxEditing}
+              onClick={() => setBoxEditing(value => !value)}>
+              {boxEditing ? 'پایان ویرایش کادرهای خطوط' : 'ویرایش کادرهای خطوط و بالن‌ها'}
+            </button>
+          )}
           <button type="button" ref={closeRef} onClick={handleModalClose}>بستن ✕</button>
         </span>
       </div>
+      {kind === 'ocr' && boxEditing && (
+        <p className="modal-hint" role="status">
+          کادر آبی (یک خط) را با دستگیره‌هایش جابه‌جا یا بزرگ/کوچک کنید. کادر قرمز را بکشید تا همهٔ خطوط داخلش با همان جابه‌جایی حرکت کنند. کلیدهای جهت‌نما هم همین کار را می‌کنند (Shift: ۱۰ پیکسل). ذخیرهٔ کادر ترجمه را کهنه نمی‌کند؛ «پاک‌سازی مجدد این ناحیه» و «درج دوبارهٔ ترجمه» فقط با کلیک شما اجرا می‌شوند.
+        </p>
+      )}
       <p className="modal-hint" aria-live="polite">
         {`${Math.round(zoom * 100)}٪ — پله‌های زوم: ۲۰٪ تا ۵۰٪ (ده‌تایی) و سپس ۵۰٪ تا ۲۰۰٪ (پنجاه‌تایی)`}
       </p>
@@ -755,6 +773,16 @@ function BatchOcrModal({
                   activeJobId={modalSelection?.jobId}
                   onSelectionChange={setModalSelection}
                   onCleanDone={() => {
+                    if (onCleanDone) onCleanDone();
+                  }}
+                />
+              ) : kind === 'ocr' && boxEditing ? (
+                <OcrBoxEditor
+                  jobId={p.jobId}
+                  imageSrc={`/api/jobs/${p.jobId}/display/source?width=1200&v=${chapterVersion}`}
+                  imageAlt={`صفحهٔ ${p.page}: ${p.name}`}
+                  onDirty={onGeometryDirty}
+                  onRebuilt={() => {
                     if (onCleanDone) onCleanDone();
                   }}
                 />
@@ -1227,6 +1255,8 @@ export function BatchPanel({
   }, []);
   const [chapterVersion, setChapterVersion] = useState(() => Date.now());
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  // صفحه‌هایی که کادرهای خط/بالن‌شان دستی ویرایش شده و هنوز با کادر تازه پاک‌سازی/درج نشده‌اند.
+  const [geometryDirty, setGeometryDirty] = useState<Record<string, boolean>>({});
   const [previewModalKind, setPreviewModalKind] = useState<'ocr' | 'clean' | 'render'>('ocr');
   const [manualTool, setManualTool] = useState<'brush' | 'box' | 'patch' | 'text' | 'none'>('none');
   const [brushSize, setBrushSize] = useState(35);
@@ -2086,15 +2116,21 @@ export function BatchPanel({
     finishExtract(found, fileList, stillFailed, errors, joined);
   }
 
-  /** اجرای دسته‌ای: همهٔ صفحه‌ها یا فقط صفحه‌های داده‌شده (تلاش دوباره). */
+  /** اجرای دسته‌ای: همهٔ صفحه‌ها یا فقط صفحه‌های داده‌شده (تلاش دوباره).
+   *
+   * اگر صفحه‌ای کادر ویرایش‌شده داشته باشد و فهرست مشخصی داده نشده باشد، فقط همان
+   * صفحه‌ها دوباره پاک‌سازی/درج می‌شوند تا بقیهٔ صفحه‌ها بی‌دلیل از نو ساخته نشوند.
+   */
   async function run(only?: string[], phase: 'clean' | 'render' | 'full' = 'full') {
     if (busy || !pages.length) return;
     setMessage('');
+    const dirtyIds = Object.keys(geometryDirty).filter(id => geometryDirty[id]);
+    const targetIds = (!only && dirtyIds.length && phase !== 'render') ? dirtyIds : only;
+    const targets = pages.filter(page => !targetIds || targetIds.includes(page.jobId));
     const parts = splitBatchText(translated);
     cancel.current = false;
     setCancelPending(false);
     setBusy('apply');
-    const targets = pages.filter(page => !only || only.includes(page.jobId));
     let ok = 0;
     let bad = 0;
     const phaseTitle = phase === 'clean' ? 'پاک‌سازی' : phase === 'render' ? 'درج ترجمه' : 'پاک‌سازی و درج ترجمه';
@@ -2226,6 +2262,7 @@ export function BatchPanel({
           }
         }
         update(index, {state: 'done', error: undefined});
+        setGeometryDirty(prev => ({...prev, [page.jobId]: false}));
         ok += 1;
       } catch (error) {
         update(index, {state: 'failed', error: error instanceof Error ? error.message : 'خطا'});
@@ -2245,9 +2282,11 @@ export function BatchPanel({
       setBatchStep(prev => (prev === 3 ? 2 : prev));
       return;
     }
+    const dirtyNote = (!only && dirtyIds.length && phase !== 'render')
+      ? ` فقط ${dirtyIds.length.toLocaleString('fa-IR')} صفحهٔ با کادر ویرایش‌شده پردازش شد.` : '';
     setMessage(bad
-      ? `${ok} صفحه پردازش شد و ${bad} صفحه ناموفق ماند؛ کنار هر صفحهٔ ناموفق دکمهٔ «تلاش دوباره» هست.`
-      : '');
+      ? `${ok} صفحه پردازش شد و ${bad} صفحه ناموفق ماند؛ کنار هر صفحهٔ ناموفق دکمهٔ «تلاش دوباره» هست.${dirtyNote}`
+      : (dirtyNote.trim() || ''));
     if (ok > 0) {
       if (phase === 'full') setBatchStep(5);
     }
@@ -4247,7 +4286,7 @@ export function BatchPanel({
                   <ul className={`batch-list${showAllCleanList ? " is-scrollable" : ""}`} aria-label="فهرست وضعیت پاک‌سازی صفحات">
                     {(showAllCleanList ? pages : pages.slice(0, 3)).map(page => (
                       <li key={page.jobId} className={`batch-row is-${page.state}`}>
-                        <span>{page.page}. {page.name}</span>
+                        <span>{page.page}. {page.name}{geometryDirty[page.jobId] && <em className="batch-dirty-tag"> کادر ویرایش‌شده</em>}</span>
                         <span className="batch-row-state">
                           {page.state === 'done'
                             ? (isPlainPage(page) ? 'بدون متن (همان تصویر اصلی)' : 'آماده ✓')
@@ -4412,7 +4451,7 @@ export function BatchPanel({
                 <ul className="batch-list">
                   {pages.map(page => (
                     <li key={page.jobId} className={`batch-row is-${page.state}`}>
-                      <span>{page.page}. {page.name}</span>
+                      <span>{page.page}. {page.name}{geometryDirty[page.jobId] && <em className="batch-dirty-tag"> کادر ویرایش‌شده</em>}</span>
                       <span className="batch-row-state">
                         {page.state === 'done'
                           ? (isPlainPage(page) ? 'بدون متن (همان تصویر اصلی)' : 'آماده ✓')
@@ -4642,6 +4681,7 @@ export function BatchPanel({
           setPages(prev => prev.map(p => (p.jobId === jobId ? {...p, manualCleaned: true, noText: false} : p)));
         }}
         onCleanDone={() => setChapterVersion(Date.now())}
+        onGeometryDirty={(jobId, dirty) => setGeometryDirty(prev => ({...prev, [jobId]: dirty}))}
       />
 
       {filterModalOpen && (

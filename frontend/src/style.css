@@ -624,6 +624,24 @@ button:disabled{cursor:default}
 .ocr-region-toolbar label{display:flex;flex-direction:column;gap:3px}
 .ocr-region-toolbar input{width:74px;padding:3px 5px;font-size:12px;border-radius:6px;border:1px solid #55262e;background:#0a0507;color:#ffe8ec}
 .ocr-region-toolbar [role="status"]{color:#f2c14e;flex-basis:100%}
+/* ویرایش دستی کادرهای خط (آبی) و بالن (قرمز) روی تصویر اصلی */
+.ocr-box-editor{position:relative;line-height:0}
+.ocr-box-editor img{display:block;width:100%;height:auto;user-select:none}
+.ocr-box-layer{position:absolute;inset:0;direction:ltr;touch-action:none;user-select:none}
+.ocr-box-block{position:absolute;border:2px dashed #ff5a6e;border-radius:5px;cursor:move;z-index:1;touch-action:none}
+.ocr-box-block:hover,.ocr-box-block.is-active{background:#ff5a6e14;border-style:solid;box-shadow:0 0 0 1px #ff5a6e88;outline:none}
+.ocr-box-block > span:first-child{position:absolute;top:-2px;left:-2px;background:#ff5a6e;color:#fff;font-size:11px;font-weight:bold;line-height:1.5;padding:2px 6px;border-radius:0 0 6px 0;pointer-events:none}
+.ocr-box-handle{position:absolute;width:12px;height:12px;margin:0;transform:translate(-50%,-50%);background:#ff5a6e;border:2px solid #fff;border-radius:50%;z-index:4;touch-action:none}
+.ocr-box-line{position:absolute;border:2px solid #38bdf8;background:#38bdf818;border-radius:3px;cursor:move;z-index:2;touch-action:none}
+.ocr-box-line.is-overridden{border-style:solid;border-color:#f2c14e;background:#f2c14e1f}
+.ocr-box-line.is-active,.ocr-box-line:focus-visible{background:#38bdf83a;box-shadow:0 0 0 1px #38bdf8;outline:none}
+.ocr-box-line > span{position:absolute;top:-2px;left:-2px;background:#38bdf8;color:#04121f;font-size:10px;font-weight:bold;line-height:1.5;padding:1px 4px;border-radius:0 0 5px 0;pointer-events:none}
+.ocr-box-editor .clean-region-editor{border-color:#f2c14e;z-index:3}
+.ocr-box-editor .clean-handle{z-index:5}
+.ocr-box-toolbar{position:absolute;top:4px;left:4px;right:4px;z-index:6;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border:1px solid #38bdf866;border-radius:10px;background:#08131cf0;color:#dff3ff;font-size:12px;line-height:1.6;direction:rtl;cursor:default;touch-action:auto}
+.ocr-box-toolbar [role="status"]{color:#f2c14e;flex-basis:100%}
+.ocr-box-text{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#cfe9ff}
+.batch-dirty-tag{font-style:normal;color:#f2c14e;font-size:11px;margin-inline-start:4px}
 .clean-box-editor{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:11px;color:#a0ffe0}
 .clean-box-editor>span{grid-column:1/-1}
 .clean-box-editor label{display:flex;flex-direction:column;gap:3px}
