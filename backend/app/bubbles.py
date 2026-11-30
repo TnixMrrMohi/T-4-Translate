@@ -1032,6 +1032,7 @@ AREA_MAX_RATIO = 100.0
 # یک بالن واقعی باید بیشترِ کادر خط OCR را در بر بگیرد؛ در غیر این صورت خط، بیرون بالن است.
 MIN_LINE_COVERAGE = 0.65
 OUTSIDE_GROUP_GAP = 1.8  # فاصلهٔ عمودی مجاز (برابر ارتفاع خط) برای یک بلوک بیرون بالن
+OUTSIDE_GROUP_MAX_GAP = 220  # سقف مطلق فاصله؛ از گرفتن نیمهٔ صفحه در یک بلوک جلوگیری می‌کند
 
 
 def _line_box(line) -> tuple[float, float, float, float] | None:
@@ -1089,8 +1090,11 @@ def _cluster(numbers: list[int], by_number: dict) -> list[list[int]]:
                 overlap = min(box[3], previous[3]) - max(box[2], previous[2])
                 # Nearby vertical lines in the SAME column can form a paragraph.
                 # Same-row or distant columns must never become a page-wide box.
+                narrower = max(1.0, min(box[3] - box[2], previous[3] - previous[2]))
                 if (box[0] >= previous[0] + height * 0.35
-                        and gap <= height * OUTSIDE_GROUP_GAP and overlap > 0
+                        and gap <= height * OUTSIDE_GROUP_GAP
+                        and abs(gap) <= OUTSIDE_GROUP_MAX_GAP
+                        and overlap / narrower >= 0.25
                         and abs(gap) < best_gap):
                     target, best_gap = cluster, abs(gap)
         if target is None:
@@ -1197,7 +1201,7 @@ def blocks(document: dict, lines: list) -> list[dict]:
     """
     by_number = {}
     for index, line in enumerate(lines, 1):
-        if isinstance(line, dict):
+        if isinstance(line, dict) and not is_cjk_art_line(line):
             by_number[index] = line
     result: list[dict] = []
     seen: set[int] = set()
@@ -1238,8 +1242,33 @@ def blocks(document: dict, lines: list) -> list[dict]:
                         break
                 if absorbed:
                     break
+        # واترمارک سدّ بلوک است: خطوط داستانی بالای آن و پایین آن هرگز در یک
+        # بلوک جمع نمی‌شوند و خطوط واترمارک همیشه کادر تنگ خودشان را دارند.
+        segments: list[list[int]] = []
         if story:
-            result.append(_block(story, by_number, kind, bbox, fill))
+            promo_boxes = [box for box in (_line_box(by_number[n]) for n in promo) if box]
+            ordered_story = sorted(story, key=lambda n: (
+                (_line_box(by_number.get(n)) or (0, 0, 0, 0))[0],
+                (_line_box(by_number.get(n)) or (0, 0, 0, 0))[2],
+            ))
+            current_segment: list[int] = []
+            for number in ordered_story:
+                line_box = _line_box(by_number.get(number))
+                if current_segment and line_box is not None:
+                    previous = _line_box(by_number.get(current_segment[-1]))
+                    if previous is not None:
+                        for promo_box in promo_boxes:
+                            top, bottom, left, right = promo_box
+                            if previous[1] - 2 <= top and bottom <= line_box[0] + 2:
+                                if min(previous[3], right, line_box[3]) - max(previous[2], left, line_box[2]) > 0:
+                                    segments.append(current_segment)
+                                    current_segment = []
+                                    break
+                current_segment.append(number)
+            if current_segment:
+                segments.append(current_segment)
+        for segment in segments:
+            result.append(_block(segment, by_number, kind, bbox if len(segments) == 1 else [], fill))
         if promo:
             result.append(_block(promo, by_number, "promo", []))
 
@@ -1455,8 +1484,13 @@ SIGNAGE_WORDS = {
 }
 
 
-def is_environmental_sign(text: str, kind: str) -> bool:
-    """تابلوها و نشانه‌های محیطی روی دیوار/ساختمان (مثل POLICE یا SECTION B یا VIC LABOR) که خارج حباب دیالوگ‌اند."""
+def is_environmental_sign(text: str, kind: str, item: dict | None = None) -> bool:
+    """تابلوها و نشانه‌های محیطی روی دیوار/ساختمان (مثل POLICE یا SECTION B یا VIC LABOR) که خارج حباب دیالوگ‌اند.
+
+    تنها متن‌های کوچک و کوتاه تابلو شمرده می‌شوند. کپشن‌های بزرگ داستانی (مثل
+    «HUMANITY'S TOP PROFESSIONALS..») نباید فقط به‌خاطر وجود کلمه‌ای مثل STOP
+    حذف شوند؛ اندازهٔ بلوک در همین تابع بررسی می‌شود.
+    """
     if is_promotional(text):
         return False
     if kind not in ("outside", "unknown", "square"):
@@ -1464,9 +1498,23 @@ def is_environmental_sign(text: str, kind: str) -> bool:
     raw = (text or "").strip()
     if any(c in raw for c in ("?", "!")):
         return False
-    words = re.findall(r"[A-Za-z]+", raw)
+    # OCR گاهی «'S» را به کلمهٔ بعد می‌چسباند («HUMANITY'STOP») و بدین ترتیب
+    # کلمهٔ STOP جعلی می‌سازد؛ پیش از توکن‌بندی جدا می‌شود.
+    normalized = re.sub(r"['’]s(?=[A-Za-z])", "'s ", raw, flags=re.IGNORECASE)
+    words = re.findall(r"[A-Za-z]+", normalized)
     if not words:
         return False
+    # دروازهٔ اندازه: متن بزرگ/بلند کپشن یا دیالوگ است، نه تابلوی محیطی.
+    if item:
+        bbox = item.get("bbox") or []
+        if len(bbox) == 4:
+            try:
+                box_width = abs(float(bbox[2]) - float(bbox[0]))
+                box_height = abs(float(bbox[3]) - float(bbox[1]))
+            except (TypeError, ValueError):
+                box_width = box_height = 0.0
+            if box_height > 96 or box_width > 420:
+                return False
     # کلمات تک مثل POLICE یا SECTION یا ROW
     if len(words) == 1 and words[0].lower() in SIGNAGE_WORDS:
         return True
@@ -1477,6 +1525,20 @@ def is_environmental_sign(text: str, kind: str) -> bool:
             if not any(w in COMMON_DIALOGUE_WORDS and w not in SIGNAGE_WORDS for w in lowers):
                 return True
     return False
+
+
+def is_cjk_art_line(line: dict) -> bool:
+    """خطِ نقاشی/عنوان چینی-کره‌ای-ژاپنی که ترجمه نمی‌شود.
+
+    این خطوط اگر در گروه‌بندی بمانند، کادر بلوک را تا بالای صفحه کش می‌دهند و
+    متن انگلیسی روی آن‌ها هم گم می‌شود؛ پیش از ساخت بلوک کنار گذاشته می‌شوند.
+    """
+    if not isinstance(line, dict):
+        return False
+    text = str(line.get("text") or "").strip()
+    if not text or is_promotional(text):
+        return False
+    return bool(_CJK.search(text)) and len(_LATIN.findall(text)) < 3
 
 
 def is_distant_background_text(item: dict, lines: list) -> bool:
@@ -1677,7 +1739,7 @@ def drop_junk_blocks(block_list: list, lines: list, filter_sfx: bool = True) -> 
             continue
         kind = item.get("kind", "unknown")
         # تابلوها و علائم محیطی بیرون حباب (مثل POLICE، SECTION B، VIC LABOR) نباید وارد دیالوگ شوند
-        if is_environmental_sign(text, kind):
+        if is_environmental_sign(text, kind, item):
             continue
         # نوشته‌های بسیار ریز و دوردست در پس‌زمینه بیرون حباب فیلتر می‌شوند
         if is_distant_background_text(item, lines):

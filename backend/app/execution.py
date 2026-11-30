@@ -144,6 +144,7 @@ def _worker(kind: str, payload: dict, directory: str, profile: dict):
                 grow={int(k): int(v) for k, v in (payload.get('grow') or {}).items()},
                 repeat=set(payload.get('repeat') or []),
                 shift={int(k): (int(v[0]), int(v[1])) for k, v in (payload.get('shift') or {}).items()},
+                rects=payload.get('rects') or None,
                 on_progress=report,
             )
             clean_ms = round((time.perf_counter() - clean_started) * 1000, 1)

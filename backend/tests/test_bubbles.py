@@ -723,3 +723,54 @@ def test_bare_domain_word_in_dialogue_is_not_promotional():
     assert not bubbles.is_promotional("I live here with my sister")
     assert bubbles.is_promotional("vortexscancom")
     assert bubbles.is_promotional("EN-THUNDERSCANS.COM")
+
+
+def _flat_line(text, top, bottom, left=50, right=600, confidence=0.97):
+    return {"text": text, "confidence": confidence,
+            "quad": [[left, top], [right, top], [right, bottom], [left, bottom]]}
+
+
+def test_large_caption_with_stop_word_is_not_a_sign():
+    """کپشن بزرگ با کلمهٔ STOP نباید تابلوی محیطی شمرده شود (صفحهٔ ۱۹)."""
+    lines = [_flat_line("HUMANITY'STOP", 2192, 2289), _flat_line("PROFESSIONALS..", 2335, 2432)]
+    document = {"bubbles": [{"kind": "outside", "lines": [1, 2], "bbox": []}]}
+    kept = bubbles.drop_junk_blocks(bubbles.blocks(document, lines), lines, filter_sfx=False)
+    assert len(kept) == 1
+    assert "HUMANITY" in kept[0]["text"]
+    assert bubbles.is_environmental_sign("SECTION B", "outside", {"bbox": [0, 0, 120, 40]})
+    assert not bubbles.is_environmental_sign("HUMANITY'STOP PROFESSIONALS..", "outside",
+                                             {"bbox": [61, 2189, 663, 2432]})
+
+
+def test_cjk_art_line_never_inflates_a_dialogue_block():
+    """خط چینی/کانا با فاصلهٔ زیاد نباید با متن انگلیسی یک بلوک شود (صفحهٔ ۳۵)."""
+    lines = [
+        _flat_line("术", 329, 528, left=114, right=514),
+        _flat_line("THE MORF IHFAL", 868, 1029, left=157, right=1116),
+        _flat_line("THE STRONGER I GET!", 1084, 1255, left=63, right=1221),
+    ]
+    document = {"bubbles": [{"kind": "outside", "lines": [1, 2, 3], "bbox": []}]}
+    kept = bubbles.drop_junk_blocks(bubbles.blocks(document, lines), lines, filter_sfx=False)
+    assert len(kept) == 1
+    assert "术" not in kept[0]["text"]
+    assert kept[0]["bbox"][1] >= 860
+
+
+def test_watermark_splits_story_into_three_independent_blocks():
+    """بالای واترمارک، خود واترمارک و پایین آن سه ناحیهٔ جدا هستند (صفحهٔ ۳۸)."""
+    lines = [
+        _flat_line("I'LL USE", 442, 654, left=227, right=898),
+        _flat_line("MY HEALING SKILLS", 737, 922, left=60, right=1222),
+        _flat_line("YOU CANREADTHECHAPTERON:", 1012, 1026, left=80, right=248),
+        _flat_line("EN-THUNDERSCANS.COM", 1026, 1040, left=78, right=249),
+        _flat_line("TO COMPLETELY CONQUER", 1080, 1221, left=89, right=1193),
+        _flat_line("THE ABYSS!", 1336, 1535, left=259, right=1028),
+    ]
+    document = {"bubbles": [{"kind": "outside", "lines": list(range(1, 7)), "bbox": []}]}
+    kept = bubbles.drop_junk_blocks(bubbles.blocks(document, lines), lines, filter_sfx=False)
+    assert [item["kind"] for item in kept] == ["outside", "promo", "outside"]
+    top, promo, bottom = kept
+    assert top["lines"] == [1, 2] and bottom["lines"] == [5, 6]
+    assert promo["lines"] == [3, 4]
+    assert top["bbox"][3] <= promo["bbox"][1]
+    assert bottom["bbox"][1] >= promo["bbox"][3]

@@ -379,10 +379,14 @@ describe('ناحیهٔ انداختن تصویر', () => {
     });
     expect(localStorage.getItem('t4-promo')).toBe('remove');
 
-    // کلیک روی «شناسایی همه» در فیلتر کج
-    const allowSlantedBtn = screen.getByRole('button', {name: 'شناسایی همه'});
-    fireEvent.click(allowSlantedBtn);
+    // پیش‌فرض تازه «شناسایی همه» است؛ اول حذف کج را می‌زنیم و بعد دوباره شناسایی همه.
+    fireEvent.click(screen.getByRole('button', {name: 'حذف متن‌های کج'}));
+    await waitFor(() => {
+      expect(fetchCalls.some(c => c.url.includes('/ocr-settings') && c.body?.filterSlanted === true)).toBe(true);
+    });
+    expect(localStorage.getItem('t4-filter-slanted')).toBe('true');
 
+    fireEvent.click(screen.getByRole('button', {name: 'شناسایی همه'}));
     await waitFor(() => {
       expect(fetchCalls.some(c => c.url.includes('/ocr-settings') && c.body?.filterSlanted === false)).toBe(true);
     });

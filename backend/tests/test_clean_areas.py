@@ -156,3 +156,26 @@ def test_recleaning_invalidates_previous_render(tmp_path, monkeypatch):
         assert client.get(f'/api/jobs/{job}/render').status_code == 200
         assert client.post(f'/api/jobs/{job}/clean', json={'areas': [2]}).status_code == 200
         assert client.get(f'/api/jobs/{job}/render').status_code in (404, 409)
+
+
+def test_area_override_roundtrip_and_clean(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        job = _prepare(client)
+        saved = client.put(f'/api/jobs/{job}/clean-areas/1', json={'box': [30, 40, 120, 100]})
+        assert saved.status_code == 200
+        assert saved.json()['override'] == [30, 40, 120, 100]
+        assert saved.json()['cleanBox'] == [30, 40, 120, 100]
+
+        listed = client.get(f'/api/jobs/{job}/clean-areas').json()['areas'][0]
+        assert listed['override'] == [30, 40, 120, 100]
+        assert listed['cleanBox'] == [30, 40, 120, 100]
+
+        assert client.post(f'/api/jobs/{job}/clean').status_code == 200
+        assert client.get(f'/api/jobs/{job}/clean').status_code == 200
+
+        assert client.put(f'/api/jobs/{job}/clean-areas/1', json={'box': [10, 10, 12, 12]}).status_code == 400
+        assert client.put(f'/api/jobs/{job}/clean-areas/99', json={'box': [10, 10, 90, 90]}).status_code == 404
+
+        reset = client.delete(f'/api/jobs/{job}/clean-areas/1')
+        assert reset.status_code == 200
+        assert reset.json()['override'] is None

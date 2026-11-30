@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from app.request_limits import RequestBodyLimit
-from app import (bubbles, cleaning, diagnostics, fonts, hardware, inpaint, layout as layouts, models,
+from app import (areas as area_overrides, bubbles, cleaning, diagnostics, fonts, hardware, inpaint, layout as layouts, models,
                  ocr, preview, progress, rendering, updater, execution)
 from app.translations import parse_translation
 from app.projects import ProjectManager
@@ -611,7 +611,7 @@ async def ocr_status() -> dict:
 
 
 @app.post("/api/jobs/{job_id}/ocr")
-async def run_ocr(job_id: str, filter_slanted: bool = True) -> dict:
+async def run_ocr(job_id: str, filter_slanted: bool = False) -> dict:
     # The single shared engine is not used concurrently; work runs off the event loop.
     get_job(job_id)
     root = Path(os.environ.get("T4_DATA_DIR", str(Path.home() / ".t4-translate"))) / "jobs"
@@ -811,6 +811,7 @@ async def update_ocr_settings(job_id: str, payload: OcrSettingsPayload) -> dict:
         block_list = None
         try:
             block_list = translation_blocks(job_id, active_lines, filter_sfx=False)
+            block_list = area_overrides.effective_blocks(block_list, _area_boxes(job_id))
         except Exception:
             pass
         await run_native_safely(_write_overlay, workspace, active_lines, block_list)
@@ -845,6 +846,12 @@ class TranslationInput(BaseModel):
     sourceRevision: str = Field(min_length=64, max_length=64)
     # رفتار متن تبلیغاتی هنگام شماره‌گذاری: جانشینی با moonb.ir، حذف، یا دست‌نزدن
     promo: str = Field(default="replace")
+
+
+class AreaBoxInput(BaseModel):
+    """کادر دستی [چپ، بالا، راست، پایین] برای یک ناحیه؛ None یعنی بازگشت به خودکار."""
+
+    box: list[int] | None = Field(default=None, max_length=4)
 
 
 class CleanInput(BaseModel):
@@ -918,7 +925,13 @@ def bubbles_for(job_id: str, lines: list) -> dict:
 
 def translation_blocks(job_id: str, lines: list, filter_sfx: bool = False) -> list:
     """بلوک‌های ترجمه: هر بالن یک متن، نه هر خط یک متن. به‌طور پیش‌فرض افکت‌های صوتی حفظ می‌شوند تا کاربر در رابط آن‌ها را فیلتر کند."""
-    result = bubbles.drop_junk_blocks(bubbles.blocks(bubbles_for(job_id, lines), lines), lines, filter_sfx=filter_sfx)
+    raw_blocks = bubbles.blocks(bubbles_for(job_id, lines), lines)
+    result = bubbles.drop_junk_blocks(raw_blocks, lines, filter_sfx=filter_sfx)
+    if len(result) < len(raw_blocks):
+        diagnostics.log_event(
+            "translation.block.dropped", jobId=job_id,
+            before=len(raw_blocks), after=len(result), dropped=len(raw_blocks) - len(result),
+        )
     for index, item in enumerate(result, 1):
         item["number"] = index
     return result
@@ -1163,6 +1176,24 @@ def _clean_run(job_id: str):
             (workspace/name).unlink(missing_ok=True)
 
 
+def _area_boxes(job_id: str) -> dict[int, list[int]]:
+    state = get_job(job_id)
+    return area_overrides.read(workspace_for(job_id), int(state.get("width") or 0),
+                               int(state.get("height") or 0))
+
+
+def _drop_area_preview_cache(workspace: Path) -> None:
+    """پیش‌نمایش‌هایی که کادر نواحی را نشان می‌دهند با تغییر کادر باطل می‌شوند."""
+    patterns = ("ocr-preview.png", "ocr-preview-rev.txt", "clean-preview.png",
+                "thumb-ocr.*", "thumb-clean-areas.*", "display-ocr-*", "display-clean-areas-*")
+    for pattern in patterns:
+        for path in workspace.glob(pattern):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
 @app.post("/api/jobs/{job_id}/clean")
 async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -> dict:
     """پاک‌سازی نواحی ترجمه‌شده؛ با ``areas`` فقط ناحیه‌های انتخاب‌شده دوباره پاک می‌شوند."""
@@ -1201,6 +1232,9 @@ async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -
                 for line in item["lines"]:
                     outside_lines.add(line)
                     line_grow[line] = cleaning.OUTSIDE_GROW
+        manual_boxes = _area_boxes(job_id)
+        rects = area_overrides.rects_for(
+            block_list, manual_boxes, set(areas) if areas is not None else None)
         if areas is not None:
             only = {line for item in block_list if item["number"] in areas for line in item["lines"]}
             for item in block_list:
@@ -1244,14 +1278,14 @@ async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -
                     clean, mask = await run_native_safely(
                         partial(cleaning.clean_image, workspace / "source.img", source["lines"],
                                 line_translations, base=base, only=only, force=base is not None, grow=line_grow, shift=line_shift,
-                                repeat=outside_lines,
+                                repeat=outside_lines, rects=rects,
                                 extra=set(translation.get("cleanLines") or []), on_progress=report))
                 else:
                     clean,mask=await execution.run('clean',{
                         'path':str(workspace/'source.img'),'lines':source['lines'],
                         'translations':line_translations,'base':str(base) if base else None,
                         'only':sorted(only) if only is not None else None,'force':base is not None,'grow':line_grow,'repeat':sorted(outside_lines),'shift':{k:list(v) for k,v in line_shift.items()},
-                        'extra':translation.get('cleanLines') or []},workspace,f'{job_id}:clean')
+                        'rects':rects,'extra':translation.get('cleanLines') or []},workspace,f'{job_id}:clean')
                 progress.check_cancelled(f'{job_id}:clean')
             except cleaning.CleaningError as exc:
                 diagnostics.log_event("cleaning.job.rejected", level=30, jobId=job_id, detail=str(exc),
@@ -1269,7 +1303,8 @@ async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -
             finally:
                 clean.close()
                 mask.close()
-            stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"]}
+            stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"],
+                     "areas": area_overrides.digest(workspace)}
             (workspace / "clean-meta.json.tmp").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
             os.replace(workspace / "clean-meta.json.tmp", workspace / "clean-meta.json")
             # پاک‌سازی تغییر کرده است؛ پیش‌نمایش رندر قبلی دیگر معتبر نیست.
@@ -1307,18 +1342,57 @@ def clean_areas(job_id: str) -> dict:
     translation = read_translation(job_id)
     source = get_ocr(job_id)
     block_list = saved_translation_blocks(job_id, source["lines"], translation)
+    boxes = _area_boxes(job_id)
+    effective = area_overrides.effective_blocks(block_list, boxes)
     texts = translation.get("translations") or {}
     blanks_set = set(translation.get("blanks") or [])
     areas = []
-    for item in block_list:
+    for item in effective:
         num = item["number"]
         text = str(texts.get(str(num)) or texts.get(num) or "").strip()
         is_clean_only = num in blanks_set and not text
+        clean_box = item.get("area") or item.get("bbox") or []
         areas.append({"number": num, "lines": item["lines"], "bbox": item["bbox"],
                       "area": item.get("area"), "kind": item["kind"], "kindLabel": item["kindLabel"],
-                      "text": text, "translated": bool(text) or is_clean_only, "cleanOnly": is_clean_only})
+                      "text": text, "translated": bool(text) or is_clean_only, "cleanOnly": is_clean_only,
+                      "override": boxes.get(num), "cleanBox": clean_box})
     return {"jobId": job_id, "areas": areas, "blockCount": len(areas),
             "cleaned": (workspace_for(job_id) / "clean.png").is_file()}
+
+
+@app.put("/api/jobs/{job_id}/clean-areas/{number}")
+def save_clean_area(job_id: str, number: int, payload: AreaBoxInput) -> dict:
+    """کادر دستی اختیاری یک ناحیه را ذخیره می‌کند (None = بازگشت به خودکار)."""
+    get_job(job_id)
+    translation = read_translation(job_id)
+    source = get_ocr(job_id)
+    block_list = saved_translation_blocks(job_id, source["lines"], translation)
+    by_number = {item["number"]: item for item in block_list}
+    if number not in by_number:
+        raise HTTPException(404, "ناحیهٔ انتخاب‌شده در این کار وجود ندارد.")
+    workspace = workspace_for(job_id)
+    state = get_job(job_id)
+    boxes = area_overrides.read(workspace, int(state.get("width") or 0), int(state.get("height") or 0))
+    if payload.box is None:
+        boxes.pop(number, None)
+    else:
+        box = area_overrides.sanitize(payload.box, int(state.get("width") or 0), int(state.get("height") or 0))
+        if box is None:
+            raise HTTPException(400, "کادر ناحیه معتبر نیست (حداقل ۸×۸ پیکسل).")
+        boxes[number] = box
+    boxes = area_overrides.write(workspace, boxes)
+    _drop_area_preview_cache(workspace)
+    _drop_render(workspace)
+    item = area_overrides.effective_blocks([by_number[number]], boxes)[0]
+    clean_box = item.get("area") or item.get("bbox") or []
+    diagnostics.log_event("area.override.saved", jobId=job_id, number=number, box=boxes.get(number))
+    return {"ok": True, "number": number, "override": boxes.get(number), "cleanBox": clean_box}
+
+
+@app.delete("/api/jobs/{job_id}/clean-areas/{number}")
+def reset_clean_area(job_id: str, number: int) -> dict:
+    """کادر دستی یک ناحیه را حذف می‌کند و کادر خودکار برمی‌گردد."""
+    return save_clean_area(job_id, number, AreaBoxInput(box=None))
 
 
 @app.get("/api/jobs/{job_id}/clean")
@@ -1331,8 +1405,8 @@ def get_clean(job_id: str):
         try:
             stamp = json.loads((workspace / "clean-meta.json").read_text(encoding="utf-8"))
             translation = read_translation(job_id)
-            if not stamp.get("manual") and (translation["stale"] or stamp != {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"]}):
-                raise HTTPException(409, "ترجمه یا OCR تغییر کرده است؛ دوباره پاک‌سازی کنید.")
+            if not stamp.get("manual") and (translation["stale"] or not _clean_stamp_matches(workspace, translation)):
+                raise HTTPException(409, "ترجمه، OCR یا کادر نواحی تغییر کرده است؛ دوباره پاک‌سازی کنید.")
         except HTTPException:
             raise
         except Exception:
@@ -1423,7 +1497,8 @@ async def manual_clean(job_id: str, body: ManualCleanInput):
                 if (workspace / "translations.json").is_file():
                     try:
                         translation = read_translation(job_id)
-                        stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"], "manual": True}
+                        stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"],
+                                 "manual": True, "areas": area_overrides.digest(workspace)}
                         (workspace / "clean-meta.json").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
                     except Exception:
                         pass
@@ -1501,7 +1576,8 @@ async def manual_clean(job_id: str, body: ManualCleanInput):
     if (workspace / "translations.json").is_file():
         try:
             translation = read_translation(job_id)
-            stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"], "manual": True}
+            stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"],
+                     "manual": True, "areas": area_overrides.digest(workspace)}
             (workspace / "clean-meta.json").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
@@ -1649,6 +1725,7 @@ async def manual_text(job_id: str, body: ManualTextInput):
                 "sourceRevision": translation["sourceRevision"],
                 "translations": translation["translations"],
                 "manual": True,
+                "areas": area_overrides.digest(workspace),
             }
             (workspace / "clean-meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         except Exception:
@@ -1749,10 +1826,16 @@ def _clean_stamp_matches(workspace: Path, translation: dict) -> bool:
         return False
     if not isinstance(stamp, dict):
         return False
-    return (
-        stamp.get("sourceRevision") == translation.get("sourceRevision")
-        and stamp.get("translations") == translation.get("translations")
-    )
+    if (
+        stamp.get("sourceRevision") != translation.get("sourceRevision")
+        or stamp.get("translations") != translation.get("translations")
+    ):
+        return False
+    current_areas = area_overrides.digest(workspace)
+    stored_areas = stamp.get("areas")
+    if stored_areas is None and not current_areas:
+        return True
+    return stored_areas == current_areas
 
 
 @app.post("/api/jobs/{job_id}/render")
@@ -2548,6 +2631,7 @@ async def _ensure_ocr_preview(job_id: str) -> Path:
                 block_list = None
                 try:
                     block_list = translation_blocks(job_id, result["lines"], filter_sfx=False)
+                    block_list = area_overrides.effective_blocks(block_list, _area_boxes(job_id))
                 except Exception:
                     pass
                 await run_native_safely(_write_overlay, workspace, result["lines"], block_list)
@@ -2631,6 +2715,7 @@ async def _ensure_clean_preview(job_id: str) -> Path:
     translation = read_translation(job_id)
     source = get_ocr(job_id)
     block_list = saved_translation_blocks(job_id, source["lines"], translation)
+    block_list = area_overrides.effective_blocks(block_list, _area_boxes(job_id))
     texts = translation.get("translations") or {}
     started = time.perf_counter()
     try:

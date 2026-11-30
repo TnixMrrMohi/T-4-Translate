@@ -135,7 +135,7 @@ class ProjectManager:
                 "translated": manifest.get("translated", ""),
                 "settings": manifest.get("settings", {
                     "promoAction": "replace",
-                    "filterSlanted": True,
+                    "filterSlanted": False,
                     "quality": 90,
                 }),
             }
@@ -243,7 +243,7 @@ class ProjectManager:
                         "translated": "",
                         "settings": {
                             "promoAction": "replace",
-                            "filterSlanted": True,
+                            "filterSlanted": False,
                             "quality": 90,
                         },
                     }
@@ -448,7 +448,7 @@ class ProjectManager:
         # پروژه بدون چپتر ساخته می‌شود؛ چپترها فقط وقتی ثبت می‌شوند که واقعاً دانلود یا اضافه شوند
         project_settings = settings or {
             "promoAction": "replace",
-            "filterSlanted": True,
+            "filterSlanted": False,
             "quality": 90,
         }
         # Initial manifest
@@ -620,7 +620,7 @@ class ProjectManager:
             "translated": "",
             "settings": settings or manifest.get("settings", {
                 "promoAction": "replace",
-                "filterSlanted": True,
+                "filterSlanted": False,
                 "quality": 90,
             }),
         }

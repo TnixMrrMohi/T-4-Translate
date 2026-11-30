@@ -2052,26 +2052,34 @@ describe('زمان باقی‌مانده و لغو پردازش تطبیقی', (
   });
 });
 
-describe('اندازهٔ ناحیهٔ پاک‌سازی', () => {
-  it('دکمه‌های +/− اندازه را عوض می‌کنند و مقدار همراه درخواست ناحیه می‌رود', async () => {
+describe('کادر ناحیهٔ پاک‌سازی', () => {
+  it('ورودی عددی و دکمهٔ بازنشانی کادر را ویرایش و ذخیره می‌کنند و همان ناحیه را برای پاک‌سازی می‌فرستند', async () => {
     const calls: Array<[number[], unknown]> = [];
+    const fetchMock = vi.fn(async () => ({ok: true, status: 200, json: async () => ({ok: true})}));
+    vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
     render(<CleanCanvas jobId="j" version={1} pageWidth={800} pageHeight={600} disabled={false}
-      areas={[{number: 2, lines: [2], bbox: [100, 100, 300, 200], kind: 'speech', kindLabel: 'صحبت عادی',
-        text: 'سلام', translated: true}]}
+      areas={[{number: 2, lines: [2], bbox: [100, 100, 300, 200], cleanBox: [100, 100, 300, 200],
+        kind: 'speech', kindLabel: 'صحبت عادی', text: 'سلام', translated: true}]}
       onReclean={(numbers, adjust) => calls.push([numbers, adjust])} />);
     await user.click(screen.getByRole('button', {name: 'ناحیهٔ ۲'}));
-    const group = screen.getByRole('group', {name: 'اندازهٔ ناحیهٔ پاک‌سازی'});
-    await user.click(within(group).getByRole('button', {name: 'بزرگ‌تر'}));
-    await user.click(within(group).getByRole('button', {name: 'بزرگ‌تر'}));
-    await user.click(within(group).getByRole('button', {name: 'کوچک‌تر'}));
-    expect(within(group).getByRole('status')).toHaveTextContent('۴');
-    const move = screen.getByRole('group', {name: 'جای ناحیهٔ پاک‌سازی'});
-    await user.click(within(move).getByRole('button', {name: 'پایین'}));
-    await user.click(within(move).getByRole('button', {name: 'راست'}));
-    await user.click(within(move).getByRole('button', {name: 'راست'}));
+    const group = screen.getByRole('group', {name: 'کادر ناحیهٔ پاک‌سازی'});
+    const left = within(group).getByLabelText('چپ');
+    await user.clear(left);
+    await user.type(left, '120');
+    await user.click(screen.getByRole('button', {name: 'بازگشت به کادر خودکار'}));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/jobs/j/clean-areas/2',
+      expect.objectContaining({method: 'DELETE'})));
+
+    const leftAgain = within(group).getByLabelText('چپ');
+    await user.clear(leftAgain);
+    await user.type(leftAgain, '120');
     await user.click(screen.getByRole('button', {name: 'پاک‌سازی مجدد این ناحیه'}));
-    expect(calls).toEqual([[[2], {grow: {2: 4}, shift: {2: [8, 4]}}]]);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/jobs/j/clean-areas/2', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({box: [120, 100, 300, 200]}),
+    })));
+    expect(calls).toEqual([[[2], undefined]]);
+    vi.unstubAllGlobals();
   });
 });
 

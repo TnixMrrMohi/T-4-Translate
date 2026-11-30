@@ -209,3 +209,25 @@ def test_slice_cuts_tall_page_in_quiet_rows_and_keeps_all_rows():
     assert 2380 <= cuts[0] <= 2420
     edges = [0, *cuts, 6000]
     assert all(b - a <= 2500 * 1.15 for a, b in zip(edges, edges[1:]))
+
+
+def test_manual_rect_override_cleans_exactly_that_box(tmp_path, monkeypatch):
+    """کادر دستی بلوک، جای کادر خطوط را می‌گیرد و بیرونش دست‌نخورده می‌ماند."""
+    from app import cleaning
+    monkeypatch.setattr(cleaning, '_sweep_bubbles', lambda *a, **k: 0)
+    page = np.full((200, 400, 3), 50, np.uint8)
+    cv2.rectangle(page, (50, 30), (350, 170), (250, 250, 250), -1)
+    cv2.putText(page, 'HELLO', (130, 110), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 0), 3)
+    cv2.rectangle(page, (360, 90), (375, 110), (0, 0, 0), -1)   # بیرون کادر دستی
+    path = tmp_path / 'page.png'
+    Image.fromarray(page).save(path)
+    lines = [{'quad': [[128, 78], [262, 78], [262, 118], [128, 118]]}]
+    clean, mask = clean_image(
+        path, lines, {'1': 'سلام'}, force=True, only={1},
+        rects=[{'number': 1, 'box': [60, 40, 340, 160], 'lines': [1]}],
+        high_quality=False)
+    out = np.array(clean.convert('L'))
+    painted = np.array(mask)
+    assert not (out[80:120, 120:270] < 100).any()      # متن داخل کادر پاک شد
+    assert (out[95:106, 361:374] < 60).all()            # بیرون کادر دست‌نخورده است
+    assert painted[100, 200] > 0 and not painted[100, 365]

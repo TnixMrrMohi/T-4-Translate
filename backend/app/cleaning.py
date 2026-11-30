@@ -1050,12 +1050,12 @@ def clean_image(path: Path, lines: list, translations: dict, *, base: Path | Non
                 only: set[int] | None = None, force: bool = False,
                 extra: set[int] | None = None, grow: dict[int, int] | None = None,
                 shift: dict[int, tuple[int, int]] | None = None, repeat: set[int] | None = None,
+                rects: list[dict] | None = None,
                 high_quality: bool = True, on_progress=None) -> tuple[Image.Image, Image.Image]:
     """متن نواحی ترجمه‌شده را پاک می‌کند و تصویر و ماسک را برمی‌گرداند.
 
-    برای تصاویر بسیار بلند یا بزرگ (تا سقف ۱۲۰ میلیون پیکسل)، صفحه به‌صورت خودکار
-    تکه‌تکه (نوار به نوار) پردازش شده و قطعات بدون درز به هم دوخته می‌شوند تا حافظه
-    و پردازندهٔ سیستم در امان بمانند.
+    ``rects`` کادرهای دستیِ ذخیره‌شدهٔ هر بلوک است؛ وقتی کادری وجود دارد، خطوط
+    همان بلوک کنار گذاشته می‌شوند و خودِ مستطیل یک ناحیهٔ مستقل پاک‌سازی می‌شود.
     """
     try:
         import cv2
@@ -1095,7 +1095,11 @@ def clean_image(path: Path, lines: list, translations: dict, *, base: Path | Non
 
         items: list[dict] = []
         any_selected = False
+        rects = list(rects or [])
+        boxed_lines = {int(number) for rect in rects for number in (rect.get("lines") or [])}
         for number, line in enumerate(lines, 1):
+            if number in boxed_lines:
+                continue
             quad = line.get('quad')
             if not isinstance(quad, list) or len(quad) != 4:
                 raise CleaningError('مختصات متن OCR نامعتبر است.')
@@ -1156,6 +1160,33 @@ def clean_image(path: Path, lines: list, translations: dict, *, base: Path | Non
                 'y1': max(pys) + 1,
                 'cy': (min(pys) + max(pys)) / 2.0,
             })
+
+        for rect in rects:
+            try:
+                left, top, right, bottom = [float(value) for value in rect["box"]]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not all(math.isfinite(value) for value in (left, top, right, bottom)):
+                continue
+            left = max(0.0, min(width - 1.0, left))
+            top = max(0.0, min(height - 1.0, top))
+            right = max(left + 8.0, min(width - 1.0, right))
+            bottom = max(top + 8.0, min(height - 1.0, bottom))
+            points = [[int(left), int(top)], [int(right), int(top)],
+                      [int(right), int(bottom)], [int(left), int(bottom)]]
+            items.append({
+                'number': int(rect.get("number") or 0),
+                'selected': True,
+                'points': points,
+                'quad_vertices': [list(p) for p in points],
+                'padded_points': [list(p) for p in points],
+                'extra_grow': 0,
+                'repeat': bool(rect.get("repeat")),
+                'y0': int(top),
+                'y1': int(bottom) + 1,
+                'cy': (top + bottom) / 2.0,
+            })
+            any_selected = True
 
         if not any_selected:
             raise CleaningError('هیچ ناحیهٔ ترجمه‌شده‌ای برای پاک‌سازی وجود ندارد.')

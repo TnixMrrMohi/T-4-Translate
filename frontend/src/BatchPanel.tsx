@@ -1322,7 +1322,7 @@ export function BatchPanel({
     () => (localStorage.getItem(PROMO_KEY) === 'remove' ? 'remove' : 'replace')
   );
   const [filterSlanted, setFilterSlanted] = useState<boolean>(
-    () => localStorage.getItem(SLANTED_KEY) !== 'false'
+    () => localStorage.getItem(SLANTED_KEY) === 'true'
   );
   const [updatingSettings, setUpdatingSettings] = useState(false);
 

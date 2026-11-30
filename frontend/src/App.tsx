@@ -55,6 +55,8 @@ type CleanArea = {
   kindLabel: string;
   text: string;
   translated: boolean;
+  override?: number[] | null;
+  cleanBox?: number[];
 };
 
 /** یک بالن (یا گروه متن بیرون بالن) با دستهٔ تشخیص‌داده‌شده و فونت پیشنهادی. */
@@ -381,27 +383,20 @@ export function CleanCanvas({jobId, version, pageWidth, pageHeight, areas, disab
   isOpen?: boolean; onClose?: () => void;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
-  // تغییر اندازهٔ ناحیهٔ پاک‌سازی هر بالن (پیکسل؛ منفی = کوچک‌تر)
-  const [grows, setGrows] = useState<Record<number, number>>({});
-  const growOf = (number: number) => grows[number] ?? 0;
-  // جابه‌جایی ناحیه (پیکسلِ تصویر)؛ با کشیدن کادر یا دکمه‌های جهت عوض می‌شود.
-  const [moves, setMoves] = useState<Record<number, [number, number]>>({});
-  const moveOf = (number: number): [number, number] => moves[number] ?? [0, 0];
-  const nudge = (number: number, dx: number, dy: number) =>
-    setMoves(old => {
-      const [x, y] = old[number] ?? [0, 0];
-      return {...old, [number]: [Math.max(-400, Math.min(400, x + dx)), Math.max(-400, Math.min(400, y + dy))]};
-    });
+  // کادر دستیِ هر ناحیه (پیکسلِ تصویر اصلی)؛ با کشیدن گوشه/لبه یا ورودی عددی عوض می‌شود.
+  const [edits, setEdits] = useState<Record<number, number[]>>({});
+  const [savingBox, setSavingBox] = useState(false);
+  const [boxNote, setBoxNote] = useState('');
   const pageRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
-  // پنجرهٔ ناحیه (با ردیف‌های اندازه و جابه‌جایی بلند شده) نباید زیر لبهٔ کادر برش بخورد.
+  // پنجرهٔ ناحیه نباید زیر لبهٔ کادر برش بخورد.
   useEffect(() => {
     if (picked !== null) popoverRef.current?.scrollIntoView?.({block: 'nearest'});
   }, [picked]);
-  const drag = useRef<{number: number; x: number; y: number; moved: boolean} | null>(null);
-  const bump = (number: number, delta: number) =>
-    setGrows(old => ({...old, [number]: Math.max(-30, Math.min(80, (old[number] ?? 0) + delta))}));
-  useEffect(() => {setPicked(null);}, [version]);
+  type DragMode = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+  const drag = useRef<{number: number; mode: DragMode; x: number; y: number;
+    box: number[]; moved: boolean} | null>(null);
+  useEffect(() => {setPicked(null); setEdits({}); setBoxNote('');}, [version]);
 
   // مودال بزرگ‌نمایی پاک‌سازی
   const [internalOpen, setInternalOpen] = useState(false);
@@ -456,15 +451,86 @@ export function CleanCanvas({jobId, version, pageWidth, pageHeight, areas, disab
   }, [modalOpen, zoom]);
 
   const boxOf = (area: CleanArea) => {
-    const box = area.area && area.area.length === 4 ? area.area : area.bbox;
-    if (!box || box.length !== 4) return null;
-    // کادر نمایشی همراه با تغییر اندازه جابه‌جا می‌شود تا اثرش پیش از اجرا دیده شود.
-    const g = growOf(area.number);
-    const [mx, my] = moveOf(area.number);
-    if (!g && !mx && !my) return box;
-    const x0 = Math.max(0, box[0] + mx - g), y0 = Math.max(0, box[1] + my - g);
-    const x1 = Math.min(pageWidth, box[2] + mx + g), y1 = Math.min(pageHeight, box[3] + my + g);
-    return x1 - x0 > 4 && y1 - y0 > 4 ? [x0, y0, x1, y1] : box;
+    const box = edits[area.number]
+      ?? (area.cleanBox && area.cleanBox.length === 4 ? area.cleanBox : null)
+      ?? (area.area && area.area.length === 4 ? area.area : area.bbox);
+    return box && box.length === 4 ? box : null;
+  };
+
+  const persistBox = async (number: number, box: number[] | null) => {
+    setSavingBox(true);
+    try {
+      const response = await fetch(`/api/jobs/${jobId}/clean-areas/${number}`, {
+        method: box ? 'PUT' : 'DELETE',
+        headers: {'Content-Type': 'application/json'},
+        ...(box ? {body: JSON.stringify({box})} : {}),
+      });
+      if (!response.ok) throw new Error('ذخیرهٔ کادر ناحیه ناموفق بود.');
+      if (!box) setEdits(old => {const next = {...old}; delete next[number]; return next;});
+      setBoxNote(box ? 'کادر ذخیره شد؛ برای پاک‌سازی دقیق «پاک‌سازی مجدد این ناحیه» را بزنید.'
+        : 'کادر خودکار ناحیه بازگشت.');
+    } catch (error) {
+      setBoxNote(error instanceof Error ? error.message : 'ذخیرهٔ کادر ناحیه ناموفق بود.');
+    } finally {
+      setSavingBox(false);
+    }
+  };
+
+  const dragStart = (mode: DragMode, area: CleanArea, event: React.PointerEvent) => {
+    const box = boxOf(area);
+    if (!box || disabled) return;
+    drag.current = {number: area.number, mode, x: event.clientX, y: event.clientY,
+      box: [...box], moved: false};
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    event.stopPropagation();
+  };
+
+  const dragMove = (event: React.PointerEvent, targetPageRef: React.RefObject<HTMLDivElement | null>) => {
+    const state = drag.current;
+    const rect = targetPageRef.current?.getBoundingClientRect();
+    if (!state || !rect || rect.width <= 0) return;
+    const scale = pageWidth / rect.width;
+    const dx = Math.round((event.clientX - state.x) * scale);
+    const dy = Math.round((event.clientY - state.y) * scale);
+    if (!state.moved && Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+    state.moved = true;
+    state.x = event.clientX; state.y = event.clientY;
+    let [left, top, right, bottom] = state.box;
+    if (state.mode === 'move') {
+      left += dx; right += dx; top += dy; bottom += dy;
+      const shiftX = left < 0 ? -left : (right > pageWidth ? pageWidth - right : 0);
+      const shiftY = top < 0 ? -top : (bottom > pageHeight ? pageHeight - bottom : 0);
+      left += shiftX; right += shiftX; top += shiftY; bottom += shiftY;
+    } else {
+      if (state.mode.includes('w')) left += dx;
+      if (state.mode.includes('e')) right += dx;
+      if (state.mode.includes('n')) top += dy;
+      if (state.mode.includes('s')) bottom += dy;
+      left = Math.max(0, Math.min(left, right - 8));
+      top = Math.max(0, Math.min(top, bottom - 8));
+      right = Math.max(left + 8, Math.min(right, pageWidth));
+      bottom = Math.max(top + 8, Math.min(bottom, pageHeight));
+    }
+    state.box = [left, top, right, bottom];
+    setEdits(old => ({...old, [state.number]: state.box}));
+  };
+
+  const dragEnd = () => {
+    const state = drag.current;
+    drag.current = null;
+    if (state?.moved) void persistBox(state.number, state.box);
+  };
+
+  const setBoxEdge = (area: CleanArea, edge: number, value: number) => {
+    const box = boxOf(area);
+    if (!box) return;
+    const next = [...box];
+    next[edge] = value;
+    const left = Math.max(0, Math.min(next[0], next[2] - 8));
+    const top = Math.max(0, Math.min(next[1], next[3] - 8));
+    const right = Math.max(left + 8, Math.min(next[2], pageWidth));
+    const bottom = Math.max(top + 8, Math.min(next[3], pageHeight));
+    setEdits(old => ({...old, [area.number]: [left, top, right, bottom]}));
   };
   const active = areas.find(area => area.number === picked) ?? null;
   const activeBox = active ? boxOf(active) : null;
@@ -473,48 +539,63 @@ export function CleanCanvas({jobId, version, pageWidth, pageHeight, areas, disab
   const below = activeBox ? activeBox[3] / Math.max(1, pageHeight) < 0.7 : true;
   const num = (value: number) => value.toLocaleString('fa-IR');
 
+  const handlePoints: Array<{mode: DragMode; x: number; y: number; cursor: string}> = [
+    {mode: 'nw', x: 0, y: 0, cursor: 'nwse-resize'},
+    {mode: 'n', x: 0.5, y: 0, cursor: 'ns-resize'},
+    {mode: 'ne', x: 1, y: 0, cursor: 'nesw-resize'},
+    {mode: 'e', x: 1, y: 0.5, cursor: 'ew-resize'},
+    {mode: 'se', x: 1, y: 1, cursor: 'nwse-resize'},
+    {mode: 's', x: 0.5, y: 1, cursor: 'ns-resize'},
+    {mode: 'sw', x: 0, y: 1, cursor: 'nesw-resize'},
+    {mode: 'w', x: 0, y: 0.5, cursor: 'ew-resize'},
+  ];
+
   const renderHotspots = (targetPageRef: React.RefObject<HTMLDivElement | null>) => (
     areas.map(area => {
       const box = boxOf(area);
       if (!box) return null;
+      const handles = picked === area.number ? handlePoints.map(point => {
+        const x = box[0] + (box[2] - box[0]) * point.x;
+        const y = box[1] + (box[3] - box[1]) * point.y;
+        return (
+          <span
+            key={point.mode}
+            className={`clean-handle clean-handle-${point.mode}`}
+            style={{left: percent(x, pageWidth), top: percent(y, pageHeight), cursor: point.cursor}}
+            onPointerDown={event => dragStart(point.mode, area, event)}
+            onPointerMove={event => dragMove(event, targetPageRef)}
+            onPointerUp={() => window.setTimeout(dragEnd, 0)}
+          />
+        );
+      }) : null;
       return (
-        <button
-          key={area.number}
-          type="button"
-          className={`clean-hotspot${picked === area.number ? ' is-active' : ''}`}
-          style={{
-            left: percent(box[0], pageWidth), top: percent(box[1], pageHeight),
-            width: percent(box[2] - box[0], pageWidth), height: percent(box[3] - box[1], pageHeight),
-          }}
-          aria-label={`ناحیهٔ ${num(area.number)}`}
-          aria-pressed={picked === area.number}
-          title="کلیک: انتخاب ناحیه — کشیدن (روی ناحیهٔ انتخاب‌شده): جابه‌جایی"
-          onPointerDown={event => {
-            if (picked !== area.number || disabled) return;
-            drag.current = {number: area.number, x: event.clientX, y: event.clientY, moved: false};
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-          }}
-          onPointerMove={event => {
-            const state = drag.current;
-            const rect = targetPageRef.current?.getBoundingClientRect();
-            if (!state || !rect || rect.width <= 0) return;
-            const scale = pageWidth / rect.width;
-            const dx = Math.round((event.clientX - state.x) * scale);
-            const dy = Math.round((event.clientY - state.y) * scale);
-            if (!state.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-            state.moved = true;
-            state.x = event.clientX; state.y = event.clientY;
-            nudge(state.number, dx, dy);
-          }}
-          onPointerUp={() => {window.setTimeout(() => {drag.current = null;}, 0);}}
-          onClick={event => {
-            event.stopPropagation();
-            if (drag.current?.moved) return;   // کشیدن بود، نه کلیک
-            setPicked(area.number);
-          }}
-        >
-          <span className="clean-hotspot-tag">{num(area.number)}</span>
-        </button>
+        <React.Fragment key={area.number}>
+          <button
+            type="button"
+            className={`clean-hotspot${picked === area.number ? ' is-active' : ''}`}
+            style={{
+              left: percent(box[0], pageWidth), top: percent(box[1], pageHeight),
+              width: percent(box[2] - box[0], pageWidth), height: percent(box[3] - box[1], pageHeight),
+            }}
+            aria-label={`ناحیهٔ ${num(area.number)}`}
+            aria-pressed={picked === area.number}
+            title="کلیک: انتخاب ناحیه — کشیدن (روی ناحیهٔ انتخاب‌شده): جابه‌جایی"
+            onPointerDown={event => {
+              if (picked !== area.number) return;
+              dragStart('move', area, event);
+            }}
+            onPointerMove={event => dragMove(event, targetPageRef)}
+            onPointerUp={() => window.setTimeout(dragEnd, 0)}
+            onClick={event => {
+              event.stopPropagation();
+              if (drag.current?.moved) return;   // کشیدن بود، نه کلیک
+              setPicked(area.number);
+            }}
+          >
+            <span className="clean-hotspot-tag">{num(area.number)}</span>
+          </button>
+          {handles}
+        </React.Fragment>
       );
     })
   );
@@ -541,49 +622,39 @@ export function CleanCanvas({jobId, version, pageWidth, pageHeight, areas, disab
           <button type="button" className="ghost small" aria-label="بستن" onClick={() => setPicked(null)}>✕</button>
         </div>
         <p dir="rtl">{active.text}</p>
-        <div className="clean-size" role="group" aria-label="اندازهٔ ناحیهٔ پاک‌سازی">
-          <span>اندازهٔ ناحیه</span>
-          <button type="button" className="ghost small" aria-label="کوچک‌تر" disabled={disabled}
-            onClick={() => bump(active.number, -4)}>−</button>
-          <output aria-live="polite">{num(growOf(active.number))}</output>
-          <button type="button" className="ghost small" aria-label="بزرگ‌تر" disabled={disabled}
-            onClick={() => bump(active.number, 4)}>+</button>
-          {(growOf(active.number) !== 0 || moveOf(active.number).some(Boolean)) && (
-            <button type="button" className="ghost small" disabled={disabled}
-              onClick={() => {
-                setGrows(old => ({...old, [active.number]: 0}));
-                setMoves(old => ({...old, [active.number]: [0, 0]}));
-              }}>بازنشانی</button>
+        <div className="clean-box-editor" role="group" aria-label="کادر ناحیهٔ پاک‌سازی">
+          <span>کادر پاک‌سازی (پیکسل تصویر)</span>
+          {(['چپ', 'بالا', 'راست', 'پایین'] as const).map((label, index) => (
+            <label key={label}>
+              {label}
+              <input type="number" min={0} step={1} disabled={disabled || savingBox}
+                value={activeBox[index]} onChange={event => setBoxEdge(active, index, Number(event.target.value) || 0)} />
+            </label>
+          ))}
+        </div>
+        <p className="clean-box-hint">
+          کادر را از گوشه یا لبه بکشید، یا عدد بزنید. این تغییر فقط ناحیهٔ پاک‌سازی را دقیق می‌کند و چیدمان متن فارسی را جابه‌جا نمی‌کند.
+        </p>
+        {boxNote && <p className="clean-box-note" role="status">{boxNote}</p>}
+        <div className="clean-box-actions">
+          {(active.override || edits[active.number]) && (
+            <button type="button" className="ghost small" disabled={disabled || savingBox}
+              onClick={() => void persistBox(active.number, null)}>بازگشت به کادر خودکار</button>
           )}
+          <button
+            type="button"
+            className="ocr"
+            disabled={disabled || savingBox}
+            onClick={() => {
+              void persistBox(active.number, activeBox).then(() => {
+                onReclean([active.number]);
+                setPicked(null);
+              });
+            }}
+          >
+            پاک‌سازی مجدد این ناحیه
+          </button>
         </div>
-        <div className="clean-size" role="group" aria-label="جای ناحیهٔ پاک‌سازی">
-          <span>جابه‌جایی</span>
-          <button type="button" className="ghost small" aria-label="بالا" disabled={disabled}
-            onClick={() => nudge(active.number, 0, -4)}>↑</button>
-          <button type="button" className="ghost small" aria-label="پایین" disabled={disabled}
-            onClick={() => nudge(active.number, 0, 4)}>↓</button>
-          <button type="button" className="ghost small" aria-label="چپ" disabled={disabled}
-            onClick={() => nudge(active.number, -4, 0)}>←</button>
-          <button type="button" className="ghost small" aria-label="راست" disabled={disabled}
-            onClick={() => nudge(active.number, 4, 0)}>→</button>
-          <span className="clean-size-hint">یا کادر را بکشید</span>
-        </div>
-        <button
-          type="button"
-          className="ocr"
-          disabled={disabled}
-          onClick={() => {
-            const g = growOf(active.number);
-            const move = moveOf(active.number);
-            const adjust: AreaAdjust = {};
-            if (g) adjust.grow = {[active.number]: g};
-            if (move[0] || move[1]) adjust.shift = {[active.number]: move};
-            onReclean([active.number], g || move[0] || move[1] ? adjust : undefined);
-            setPicked(null);
-          }}
-        >
-          پاک‌سازی مجدد این ناحیه
-        </button>
       </div>
     );
   };
@@ -1111,7 +1182,7 @@ export function App() {
     () => (localStorage.getItem(PROMO_KEY) === 'remove' ? 'remove' : 'replace'));
   // فیلتر متن‌های مایل و کج (جلوه‌های صوتی)
   const [filterSlanted, setFilterSlanted] = useState<boolean>(
-    () => localStorage.getItem(SLANTED_KEY) !== 'false');
+    () => localStorage.getItem(SLANTED_KEY) === 'true');
 
   // پیشرفت زندهٔ تشخیص خودکار متن (نوار پیشرفت مرحلهٔ ۱).
   const [ocrProgress, setOcrProgress] = useState<Progress | null>(null);
@@ -1762,7 +1833,8 @@ export function App() {
 
   /** پرش فوری پیش‌نمایش به یک ناحیه تا دقیقاً معلوم شود کدام ناحیه است. */
   function focusArea(area: CleanArea) {
-    const box = (area.area && area.area.length === 4 ? area.area : area.bbox) || [];
+    const box = (area.cleanBox && area.cleanBox.length === 4 ? area.cleanBox
+      : area.area && area.area.length === 4 ? area.area : area.bbox) || [];
     if (box.length !== 4) return;
     setAreaFocus(previous => ({
       box,

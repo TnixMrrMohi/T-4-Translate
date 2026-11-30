@@ -1235,6 +1235,25 @@ def _read_vertical_region(engine, image, x0: float, x1: float, y0: float, y1: fl
     return best
 
 
+def _accept_vertical_reread(old_text: str, old_confidence: float, new_text: str,
+                           new_confidence: float, old_height: float,
+                           new_height: float) -> bool:
+    """آیا خواندن دوبارهٔ یک کادر عمودی جای نتیجهٔ قبلی را می‌گیرد؟
+
+    معیار فقط شمار نویسه‌ها نیست؛ ممکن است خواندن کامل‌تر یک نویسهٔ اشتباه را
+    اصلاح کند و در عین حال یک نویسه کوتاه‌تر باشد («BIE» به‌جای «KING») ولی
+    «۲» پایانی را که کادر قبلی جا انداخته بود بیاورد. پس رشد عمودی کادر با
+    اطمینان بالا هم دلیل پذیرش است.
+    """
+    if not str(new_text).strip() or new_confidence < FLIP_CONFIDENCE:
+        return False
+    prefer = _prefer_reread((old_text, old_confidence), (new_text, new_confidence))
+    grew = new_height > old_height + max(6.0, 0.02 * old_height)
+    same_text = str(new_text).strip() == str(old_text).strip()
+    return bool(prefer and (len(new_text) >= len(old_text)
+                            or (grew and not same_text and new_confidence >= 0.9)))
+
+
 def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
     """کادرهای عمودی را با کمی حاشیه از تصویر کامل دوباره می‌خواند.
 
@@ -1305,16 +1324,16 @@ def _reread_vertical_lines(lines: list[dict], path) -> list[dict]:
         text, confidence, exact = best
         # کادرِ تنگِ تشخیص‌دهنده فقط کمی حاشیه می‌گیرد تا نه «۲» بیرون بماند و
         # نه کادر درج بی‌دلیل بزرگ شود.
-        ey0 = max(0.0, min(float(p[1]) for p in exact) - box_pad)
-        ey1 = min(page_h, max(float(p[1]) for p in exact) + box_pad)
+        exact_y0 = min(float(p[1]) for p in exact)
+        exact_y1 = max(float(p[1]) for p in exact)
+        ey0 = max(0.0, exact_y0 - box_pad)
+        ey1 = min(page_h, exact_y1 + box_pad)
         quad = [[x0, ey0], [x1, ey0], [x1, ey1], [x0, ey1]]
         rotation = 90.0
         old_text = str(line.get("text") or "")
         old_confidence = float(line.get("confidence") or 0.0)
-        if confidence < FLIP_CONFIDENCE:
-            continue
-        if not (len(text) > len(old_text)
-                or (confidence > old_confidence + 0.05 and len(text) >= len(old_text))):
+        if not _accept_vertical_reread(old_text, old_confidence, text, confidence,
+                                       y1 - y0, exact_y1 - exact_y0):
             continue
         # کادرِ گشوده‌شده ذخیره می‌شود تا خودِ نویسهٔ خوانده‌شده هم داخل کادرِ
         # نمایش/درج بیفتد؛ برش‌های باریک‌تر فقط برای خواندن بودند.

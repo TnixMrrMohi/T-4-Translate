@@ -173,25 +173,28 @@ def test_ocr_settings_toggle_filter_slanted(monkeypatch, tmp_path):
     monkeypatch.setattr(ocr, 'recognize', lambda path, on_progress=None: [slanted, normal])
 
     with TestClient(app) as client:
-        job = create(client)
+        image = BytesIO()
+        Image.new('RGB', (900, 400), 'white').save(image, format='PNG')
+        job = client.post('/api/jobs', files={
+            'file': ('image.png', image.getvalue(), 'image/png')}).json()['jobId']
         res = client.post(f'/api/jobs/{job}/ocr').json()
-        # Default is filterSlanted=True -> slanted line is excluded
-        assert [l['text'] for l in res['lines']] == ['HELLO']
+        # Default is filterSlanted=False -> all lines included (including slanted text)
+        assert [l['text'] for l in res['lines']] == ['SLURP', 'HELLO']
         assert len(res['rawLines']) == 2
 
-        # Toggle filterSlanted=False -> all lines included
-        res_off = client.post(f'/api/jobs/{job}/ocr-settings', json={'filterSlanted': False}).json()
-        assert res_off['ok'] is True
-        assert res_off['filterSlanted'] is False
-        ocr_doc = client.get(f'/api/jobs/{job}/ocr').json()
-        assert [l['text'] for l in ocr_doc['lines']] == ['SLURP', 'HELLO']
-
-        # Toggle back to filterSlanted=True -> slanted line is excluded again
+        # Toggle filterSlanted=True -> slanted line is excluded
         res_on = client.post(f'/api/jobs/{job}/ocr-settings', json={'filterSlanted': True}).json()
         assert res_on['ok'] is True
         assert res_on['filterSlanted'] is True
+        ocr_doc = client.get(f'/api/jobs/{job}/ocr').json()
+        assert [l['text'] for l in ocr_doc['lines']] == ['HELLO']
+
+        # Toggle back to filterSlanted=False -> all lines included again
+        res_off = client.post(f'/api/jobs/{job}/ocr-settings', json={'filterSlanted': False}).json()
+        assert res_off['ok'] is True
+        assert res_off['filterSlanted'] is False
         ocr_doc2 = client.get(f'/api/jobs/{job}/ocr').json()
-        assert [l['text'] for l in ocr_doc2['lines']] == ['HELLO']
+        assert [l['text'] for l in ocr_doc2['lines']] == ['SLURP', 'HELLO']
 
 
 def test_merge_horizontal_lines():
@@ -252,25 +255,28 @@ def test_ocr_settings_toggle_filter_slanted(monkeypatch, tmp_path):
     monkeypatch.setattr(ocr, 'recognize', lambda path, on_progress=None: [slanted, normal])
 
     with TestClient(app) as client:
-        job = create(client)
+        image = BytesIO()
+        Image.new('RGB', (900, 400), 'white').save(image, format='PNG')
+        job = client.post('/api/jobs', files={
+            'file': ('image.png', image.getvalue(), 'image/png')}).json()['jobId']
         res = client.post(f'/api/jobs/{job}/ocr').json()
-        # Default is filterSlanted=True -> slanted line is excluded
-        assert [l['text'] for l in res['lines']] == ['HELLO']
+        # Default is filterSlanted=False -> all lines included (including slanted text)
+        assert [l['text'] for l in res['lines']] == ['SLURP', 'HELLO']
         assert len(res['rawLines']) == 2
 
-        # Toggle filterSlanted=False -> all lines included
-        res_off = client.post(f'/api/jobs/{job}/ocr-settings', json={'filterSlanted': False}).json()
-        assert res_off['ok'] is True
-        assert res_off['filterSlanted'] is False
-        ocr_doc = client.get(f'/api/jobs/{job}/ocr').json()
-        assert [l['text'] for l in ocr_doc['lines']] == ['SLURP', 'HELLO']
-
-        # Toggle back to filterSlanted=True -> slanted line is excluded again
+        # Toggle filterSlanted=True -> slanted line is excluded
         res_on = client.post(f'/api/jobs/{job}/ocr-settings', json={'filterSlanted': True}).json()
         assert res_on['ok'] is True
         assert res_on['filterSlanted'] is True
+        ocr_doc = client.get(f'/api/jobs/{job}/ocr').json()
+        assert [l['text'] for l in ocr_doc['lines']] == ['HELLO']
+
+        # Toggle back to filterSlanted=False -> all lines included again
+        res_off = client.post(f'/api/jobs/{job}/ocr-settings', json={'filterSlanted': False}).json()
+        assert res_off['ok'] is True
+        assert res_off['filterSlanted'] is False
         ocr_doc2 = client.get(f'/api/jobs/{job}/ocr').json()
-        assert [l['text'] for l in ocr_doc2['lines']] == ['HELLO']
+        assert [l['text'] for l in ocr_doc2['lines']] == ['SLURP', 'HELLO']
 
 
 def test_merge_horizontal_lines():
@@ -381,3 +387,11 @@ def test_vertical_reread_leaves_neighbouring_text_alone(monkeypatch):
     out = ocr._reread_vertical_lines(lines, "unused.webp")
     assert [line["text"] for line in out] == ["A", "B"]
     assert calls == []
+
+
+def test_vertical_reread_accepts_completed_level_number():
+    """«۲» گم‌شده در کادر عمودی با رشد کادر پذیرفته می‌شود، نه با شمار نویسه‌ها."""
+    assert ocr._accept_vertical_reread(
+        "ZOMBIE BIE KING LV", 0.976, "ZOMBIE KING LV. 2", 0.957, 476, 539)
+    assert not ocr._accept_vertical_reread(
+        "ZOMBIE KING LV", 0.976, "ZOMBIE", 0.95, 476, 400)
