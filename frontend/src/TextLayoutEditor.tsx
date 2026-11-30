@@ -267,6 +267,18 @@ export function TextLayoutEditor({
   const selectedBlock = useMemo(
     () => blocks.find(item => item.number === selected) ?? null, [blocks, selected]);
 
+  // فهرست فعلیِ فونت‌های پیکر فقط افسانه و کودک بولت است؛ فونت انتخاب‌شدهٔ قبلی هم
+  // می‌ماند تا تغییرش در فهرست گم نشود.
+  const pickerFonts = useMemo(() => {
+    const allowed = fonts.filter(font => /afsaneh|koodak/i.test(`${font.name} ${font.id}`));
+    const current = selectedBlock ? draft[String(selectedBlock.number)]?.font : undefined;
+    if (current && !allowed.some(font => font.id === current)) {
+      const existing = fonts.find(font => font.id === current);
+      if (existing) return [...allowed, existing];
+    }
+    return allowed;
+  }, [fonts, selectedBlock, draft]);
+
   const effective = (block: LayoutBlock) => {
     const override = draft[String(block.number)] ?? {};
     return {
@@ -347,7 +359,7 @@ export function TextLayoutEditor({
                 ? `خودکار (${fonts.find(f => f.id === selectedBlock.defaultFont)?.name || selectedBlock.defaultFont})`
                 : 'خودکار (فونت نوع بالن)'}
             </option>
-            {fonts.map(font => <option key={font.id} value={font.id}>{font.name}</option>)}
+            {pickerFonts.map(font => <option key={font.id} value={font.id}>{font.name}</option>)}
           </select>
         </label>
         <label className="layout-field is-narrow">
