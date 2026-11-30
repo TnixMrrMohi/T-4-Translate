@@ -2067,6 +2067,10 @@ describe('کادر ناحیهٔ پاک‌سازی', () => {
     const left = within(group).getByLabelText('چپ');
     await user.clear(left);
     await user.type(left, '120');
+    fireEvent.keyDown(group, {key: 'ArrowRight'});
+    expect(within(group).getByLabelText('چپ')).toHaveValue(121);
+    fireEvent.keyDown(group, {key: 'ArrowDown', shiftKey: true});
+    expect(within(group).getByLabelText('بالا')).toHaveValue(110);
     await user.click(screen.getByRole('button', {name: 'بازگشت به کادر خودکار'}));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/jobs/j/clean-areas/2',
       expect.objectContaining({method: 'DELETE'})));

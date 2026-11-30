@@ -2296,7 +2296,7 @@ OCR_BOUNDS_TOLERANCE = 1.0   # گرد کردن مختصات اجازه دارد 
 def _line_inside(line: dict, width: int, height: int) -> bool:
     quad = line.get("quad") or []
     if not quad:
-        return False
+        return True  # بدون هندسه، کادرِ خارج از تصویر هم وجود ندارد
     xs = [float(point[0]) for point in quad]
     ys = [float(point[1]) for point in quad]
     return (min(xs) >= -OCR_BOUNDS_TOLERANCE and max(xs) <= width + OCR_BOUNDS_TOLERANCE

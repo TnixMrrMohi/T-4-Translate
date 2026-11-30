@@ -124,7 +124,7 @@ def test_artifacts_report_progress(tmp_path, monkeypatch):
 
     monkeypatch.setenv("T4_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(ocr, "recognize", lambda path, on_progress=None: [
-        {"text": "Hi", "confidence": .9, "quad": [[5, 5], [35, 5], [35, 35], [5, 35]]}])
+        {"text": "Hi", "confidence": .9, "quad": [[5, 5], [25, 5], [25, 25], [5, 25]]}])
     with TestClient(app) as client:
         job = _upload(client)["jobId"]
         empty = client.get(f"/api/jobs/{job}/artifacts").json()

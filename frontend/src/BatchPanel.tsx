@@ -811,7 +811,6 @@ export function BatchPanel({
   onHasWorkChange,
   activeProjectId,
   onActiveProjectChange,
-  onOpenProjectManager,
   initialFiles,
   onClearInitialFiles,
 }: {
@@ -824,7 +823,6 @@ export function BatchPanel({
   onHasWorkChange?: (hasWork: boolean) => void;
   activeProjectId?: string | null;
   onActiveProjectChange?: (projectId: string) => void;
-  onOpenProjectManager?: () => void;
   initialFiles?: File[];
   onClearInitialFiles?: () => void;
 }) {
@@ -2770,16 +2768,6 @@ export function BatchPanel({
                 <h4 style={{margin: 0, color: '#cbd5e1', fontSize: '0.92rem'}}>
                   📋 پروژه‌های موجود ({projectList.length}):
                 </h4>
-                {onOpenProjectManager && (
-                  <button
-                    type="button"
-                    className="ghost small"
-                    onClick={onOpenProjectManager}
-                    title="باز کردن پنل مدیریت پروژه‌ها: ساخت، چپترها و مسیرها"
-                  >
-                    🗂️ مدیریت پروژه‌ها
-                  </button>
-                )}
               </div>
               {projectListLoading ? (
                 <div style={{color: '#94a3b8', fontSize: '0.85rem'}}>در حال دریافت پروژه‌ها…</div>
