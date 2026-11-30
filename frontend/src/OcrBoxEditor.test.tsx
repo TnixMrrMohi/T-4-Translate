@@ -49,7 +49,7 @@ function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', target: HTML
 
 const putCalls = (calls: Call[]) => calls.filter(call => call.init?.method === 'PUT');
 const flushDebounce = () => waitFor(() =>
-  expect(putCalls(vi.mocked(fetch).mock.calls.map(([url, init]) => ({url, init})))
+  expect(putCalls(vi.mocked(fetch).mock.calls.map(([url, init]) => ({url: String(url), init})))
     .some(call => call.url.includes('/ocr-boxes'))).toBe(true),
 {timeout: 3000});
 
@@ -70,12 +70,11 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
   it('کشیدن کادر آبی فقط یک PUT با کادر تازه می‌فرستد و در حین حرکت هیچ درخواستی نمی‌رود', async () => {
     const calls = mockFetch();
     fakeLayout();
-    const {container} = render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
+    render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
     const line = await screen.findByRole('button', {name: 'کادر خط ۱'});
     pointer('pointerdown', line);
-    // انتخاب خط، ویرایشگر با دستگیره‌ها را باز می‌کند.
-    const editor = container.querySelector('.clean-region-editor') as HTMLElement;
-    expect(editor).toBeInTheDocument();
+    // انتخاب خط، ویرایشگر با دستگیره‌ها را باز می‌کند (رندر async است؛ باید منتظرش بمانیم).
+    const editor = await screen.findByRole('group', {name: 'ویرایش کادر خط ۱'});
     pointer('pointerdown', editor, 10, 10);
     pointer('pointermove', editor, 60, 15);
     expect(putCalls(calls)).toHaveLength(0);
@@ -112,6 +111,8 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
     render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
     const line = await screen.findByRole('button', {name: 'کادر خط ۳'});
     pointer('pointerdown', line);
+    // انتخاب خط رندرش async است؛ بدون انتظار، جابه‌جایی با انتخاب خالی اجرا می‌شود.
+    await screen.findByRole('group', {name: 'ویرایش کادر خط ۳'});
     fireEvent.keyDown(line, {key: 'ArrowRight'});
     fireEvent.keyDown(line, {key: 'ArrowDown', shiftKey: true});
     await flushDebounce();

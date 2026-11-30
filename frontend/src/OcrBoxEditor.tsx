@@ -235,7 +235,12 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
     if (!selected || !width || !height || rebuilding || blockDrag.current) return;
     if (selected.kind === 'line') {
       const box = boxes[selected.number];
-      if (box) queue(selected.number, shiftBox(box, direction[0], direction[1], width, height));
+      if (!box) return;
+      // کادر در وضعیت هم به‌روز می‌شود تا کادر بصری فوراً حرکت کند و
+      // فشار بعدی کلید جهت‌نما از پایهٔ تازه محاسبه شود (جمع‌شدن جابه‌جایی‌ها).
+      const moved = shiftBox(box, direction[0], direction[1], width, height);
+      setBoxes(old => ({...old, [selected.number]: moved}));
+      queue(selected.number, moved);
       return;
     }
     const block = blocks.find(item => item.number === selected.number);
