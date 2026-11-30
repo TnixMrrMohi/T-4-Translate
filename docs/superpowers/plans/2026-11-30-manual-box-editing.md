@@ -10,6 +10,19 @@
 
 **Spec:** [Design agreed in conversation on 2026-11-30: feasibility of hand-editing the blue per-line boxes and the red bubble boxes under speed/RAM constraints].
 
+## Progress (updated 2026-11-30)
+
+| Phase | Status | What landed |
+| --- | --- | --- |
+| 0 — Baseline & safety net | Done | `test_clean_areas.py` + `test_bubble_api.py` = 13 passed before any change; `preview.overlay` measured at 84ms on a 1200×5000 / 30-line page. The cold `clean_image` number (~282s) was dominated by the one-off inpaint model load and is not used. |
+| 1 — Backend geometry override | Done | `backend/app/ocr_geometry.py` (`ocr-overrides.json`, sanitize/min-side/atomic write/digest, `apply` with rotation-preserving remap, `block_boxes`), `GET/PUT/DELETE /api/jobs/{id}/ocr-boxes`, override applied only to clean mask, block box union and preview drawing; `ocr_revision`, `bubbles.json` and block numbering untouched; `geometry` stamp in `clean-meta.json`. Commit `b2ec3e4`. |
+| 2 — Frontend two-colour editor | **Not started** | Needs `frontend/src/OcrBoxEditor.tsx` over `source.img`, wiring in the `ImagePreview` modal, one debounced PUT per gesture, whole-bubble drag and reset controls. |
+| 3 — Targeted rebuild | **Not started** | Lets the UI call `/clean {areas:[n]}`, `/render`, `/layout` for the edited page only. No API change needed — Phase 1 endpoints are in place. |
+| 4 — Re-read one box (optional) | **Not started** | Re-OCR of a single corrected quad plus merge/split, with the translation-staleness warning. |
+| 5 — Measurement & docs | **Not started** | Repeat the Phase 0 numbers against a warm server, document the editing flow, no version bump yet. |
+
+Verified after Phase 1: `pytest tests/test_ocr_geometry.py tests/test_clean_areas.py` → 17 passed; `test_bubble_api`, `test_cleaning`, `test_preview`, `test_translation_stale`, `test_render_api` → 45 passed. The full backend suite was aborted after 5 minutes and has not been run as a whole.
+
 ## Global Constraints
 
 - **Translations must not go stale:** `ocr_revision(lines)` and `bubbles_for` keep hashing the *original* line list; after any override, `POST /api/jobs/{job_id}/clean` must still answer 200 (never the 409 «OCR تغییر کرده است»).
