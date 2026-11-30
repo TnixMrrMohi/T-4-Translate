@@ -1585,6 +1585,17 @@ button:disabled{cursor:default}
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* نام بلند پروژه فقط یک خط با «…» می‌ماند و چیدمان کارت را به هم نمی‌ریزد */
+.batch-project-card-title-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .batch-project-card-meta {
