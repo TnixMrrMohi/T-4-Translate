@@ -21,6 +21,8 @@ from typing import Any, Callable, Dict, List, Optional
 import urllib.parse
 import urllib.request
 
+from app.chapter_numbers import chapter_title, parse_chapter_number
+
 DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -44,9 +46,33 @@ def fetch_html(url: str, timeout: int = 15) -> str:
         return resp.read().decode("utf-8", errors="ignore")
 
 
+def _site_rule(page_url: str) -> Optional[dict]:
+    """Site rule from the user-editable downloader script, if one matches."""
+    try:
+        from app.crawler_sites import find_rule
+
+        return find_rule(page_url)
+    except Exception:
+        return None
+
+
 def extract_chapter_images(html: str, page_url: str) -> List[str]:
     """Generic image extractor prioritizing manga/webtoon chapter content."""
-    # 0. ts_reader pattern (popular on WordPress manga themes like en-thunderscans, asura, reaper, etc.)
+    # 0. User-editable per-site rule (from the downloader script modal).
+    rule = _site_rule(page_url)
+    if rule:
+        handler = rule.get("chapter_images")
+        if callable(handler):
+            try:
+                found_urls = handler(html, page_url)
+                if found_urls:
+                    urls = [str(u).strip() for u in found_urls if str(u).strip().startswith("http")]
+                    if urls:
+                        return urls
+            except Exception:
+                pass
+
+    # 0b. ts_reader pattern (popular on WordPress manga themes like en-thunderscans, asura, reaper, etc.)
     ts_match = re.search(r'ts_reader\.run\((\{.*?\})\);', html, re.S)
     if ts_match:
         try:
@@ -112,7 +138,19 @@ def extract_chapter_images(html: str, page_url: str) -> List[str]:
 
 def extract_next_chapter_url(html: str, current_url: str) -> Optional[str]:
     """Finds next chapter URL from HTML navigation."""
-    # 0. Check ts_reader json first
+    # 0. User-editable per-site rule (from the downloader script modal).
+    rule = _site_rule(current_url)
+    if rule:
+        handler = rule.get("next_chapter_url")
+        if callable(handler):
+            try:
+                next_from_rule = handler(html, current_url)
+                if next_from_rule and str(next_from_rule).startswith("http"):
+                    return str(next_from_rule).strip()
+            except Exception:
+                pass
+
+    # 0b. Check ts_reader json first
     ts_match = re.search(r'ts_reader\.run\((\{.*?\})\);', html, re.S)
     if ts_match:
         try:
@@ -149,7 +187,7 @@ def extract_next_chapter_url(html: str, current_url: str) -> Optional[str]:
 
 def extract_chapter_title(html: str, chapter_idx: int) -> str:
     """Extracts chapter title or fallback."""
-    return f"Chapter {chapter_idx}"
+    return chapter_title(chapter_idx)
 
 
 class MangaCrawler:
@@ -212,12 +250,16 @@ class MangaCrawler:
         current_url = start_url
         chapter_idx = len(existing_chapters)
         discovered = list(existing_chapters)
+        newly_mapped = 0
 
-        while current_url and chapter_idx < max_chapters:
+        # max_chapters limits newly fetched pages, so a single-chapter map still
+        # fetches the start URL even when the manifest already has chapters.
+        while current_url and newly_mapped < max_chapters:
             if cancel_check and cancel_check():
                 break
 
             chapter_idx += 1
+            newly_mapped += 1
             if on_progress:
                 on_progress({
                     "stage": "mapping",
@@ -239,17 +281,11 @@ class MangaCrawler:
             title = extract_chapter_title(html, chapter_idx)
             images = extract_chapter_images(html, current_url)
 
-            # Extract accurate chapter number from URL or title if available (supporting Chapter 0, 0.5, etc.)
-            extracted_num = chapter_idx
-            num_match = re.search(r'chapter-?(\d+)', current_url, re.I)
-            if num_match:
-                try:
-                    extracted_num = int(num_match.group(1))
-                except Exception:
-                    extracted_num = chapter_idx
+            # Chapter number from the URL (supports Chapter 0, 0.5, 12.1, …)
+            extracted_num = parse_chapter_number(current_url, chapter_idx)
 
             # Standard clean title: "Chapter X"
-            clean_title = f"Chapter {extracted_num}"
+            clean_title = chapter_title(extracted_num)
 
             # Check if chapter already in discovered list
             ch_item = next((c for c in discovered if c.get("url") == current_url), None)
@@ -297,13 +333,13 @@ class MangaCrawler:
         elif mode == "range":
             selected = [
                 ch for ch in all_chapters
-                if range_from <= ch.get("number", 0) <= range_to
+                if float(range_from) <= float(ch.get("number", 0)) <= float(range_to)
             ]
         else:  # 'missing' (default)
             selected = []
             for ch in all_chapters:
                 ch_num = ch.get("number", 1)
-                title = f"Chapter {ch_num}"
+                title = chapter_title(ch_num)
                 ch_folder = self.en_dir / title
                 imgs = ch.get("imageUrls", [])
                 is_missing = False
@@ -328,7 +364,7 @@ class MangaCrawler:
                 break
 
             ch_num = chapter.get("number", ch_idx)
-            ch_title = f"Chapter {ch_num}"
+            ch_title = chapter_title(ch_num)
             ch_folder = self.en_dir / ch_title
             ch_folder.mkdir(parents=True, exist_ok=True)
 

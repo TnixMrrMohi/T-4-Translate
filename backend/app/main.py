@@ -3105,8 +3105,12 @@ class CrawlerDownloadInput(BaseModel):
     series_name: str
     target_dir: str | None = None
     mode: str = "missing"  # "missing", "all", "range"
-    range_from: int = 0
-    range_to: int = 1
+    range_from: float = 0
+    range_to: float = 1
+
+
+class CrawlerScriptInput(BaseModel):
+    content: str
 
 
 class CreateChapterInput(BaseModel):
@@ -3236,6 +3240,49 @@ def _resolve_crawler_project_path(series_name: str, target_dir: str | None) -> P
         root = Path(os.environ.get("T4_DATA_DIR", str(Path.home() / ".t4-translate"))) / "manhwa"
     root.mkdir(parents=True, exist_ok=True)
     return root / safe_name
+
+
+@app.get("/api/crawler/script")
+def get_crawler_script() -> dict:
+    from app import crawler_sites
+
+    content = crawler_sites.ensure_script()
+    rules, error = crawler_sites.validate_script(content)
+    return {
+        "path": str(crawler_sites.script_path()),
+        "content": content,
+        "valid": error is None,
+        "error": error,
+        "sites": [rule.get("name") for rule in rules],
+        "default": crawler_sites.DEFAULT_SCRIPT,
+    }
+
+
+@app.put("/api/crawler/script")
+def save_crawler_script(data: CrawlerScriptInput) -> dict:
+    from app import crawler_sites
+
+    rules, error = crawler_sites.validate_script(data.content)
+    if error:
+        raise HTTPException(400, error)
+    crawler_sites.save_script(data.content)
+    return {"ok": True, "path": str(crawler_sites.script_path()), "sites": [rule.get("name") for rule in rules]}
+
+
+@app.post("/api/crawler/script/reset")
+def reset_crawler_script() -> dict:
+    from app import crawler_sites
+
+    content = crawler_sites.reset_script()
+    rules, error = crawler_sites.validate_script(content)
+    return {
+        "ok": error is None,
+        "path": str(crawler_sites.script_path()),
+        "content": content,
+        "valid": error is None,
+        "error": error,
+        "sites": [rule.get("name") for rule in rules],
+    }
 
 
 @app.post("/api/crawler/map")
