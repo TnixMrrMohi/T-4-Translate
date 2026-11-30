@@ -397,4 +397,27 @@ def test_chapter_api_endpoints(temp_data_dir, monkeypatch):
     assert len(res.json()) == 1
 
 
+def test_delete_chapter_removes_folders_and_images(temp_data_dir):
+    """حذف چپتر، تصاویر دانلودشده را هم پاک می‌کند و با سینک برنمی‌گردد."""
+    pm = ProjectManager(data_dir=temp_data_dir)
+    proj_id = pm.create_project(name="Deleting Manhwa")["id"]
+    root = pm.get_storage_path("Deleting Manhwa")
+
+    en_chapter = root / "en" / "Chapter 3"
+    fa_chapter = root / "fa" / "Chapter 3"
+    en_chapter.mkdir(parents=True)
+    fa_chapter.mkdir(parents=True)
+    (en_chapter / "01.png").write_bytes(b"image")
+
+    pm.sync_project_folders(proj_id, "Deleting Manhwa")
+    chapter = [c for c in pm.list_chapters(proj_id) if c["chapterNumber"] == 3][0]
+
+    assert pm.delete_chapter(proj_id, chapter["id"]) is True
+    assert not en_chapter.exists()
+    assert not fa_chapter.exists()
+
+    pm.sync_project_folders(proj_id, "Deleting Manhwa")
+    assert all(c["chapterNumber"] != 3 for c in pm.list_chapters(proj_id))
+
+
 
