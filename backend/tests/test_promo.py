@@ -204,8 +204,12 @@ def test_slanted_promo_is_never_dropped_by_filter_slanted(monkeypatch, tmp_path)
     monkeypatch.setattr('app.main.bubbles_for', lambda job_id, lines: {'bubbles': []})
 
     with TestClient(app) as client:
-        job = create(client)
-        res = client.post(f'/api/jobs/{job}/ocr', json={'filterSlanted': True})
+        # کادر بلندتر از بالاترین خط (۲۳۰) تا خط‌ها واقعاً داخل تصویر باشند.
+        taller = BytesIO()
+        Image.new('RGB', (200, 260), 'white').save(taller, format='PNG')
+        job = client.post('/api/jobs', files={
+            'file': ('page.png', taller.getvalue(), 'image/png')}).json()['jobId']
+        res = client.post(f'/api/jobs/{job}/ocr?filter_slanted=true')
         assert res.status_code == 200
         ocr_doc = client.get(f'/api/jobs/{job}/ocr').json()
         active_texts = [l['text'] for l in ocr_doc['lines']]

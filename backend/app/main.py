@@ -689,6 +689,10 @@ async def run_ocr(job_id: str, filter_slanted: bool = True) -> dict:
             "filterSlanted": filter_slanted,
             "revision": ocr_revision(active_lines),
         }
+        state = get_job(job_id)
+        result = _sanitize_ocr_document(result, int(state.get("width") or 0),
+                                        int(state.get("height") or 0), job_id)
+        result["revision"] = ocr_revision(result["lines"])
         tmp = workspace / "ocr.json.tmp"
         save_started = time.perf_counter()
         tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
@@ -771,6 +775,11 @@ async def update_ocr_settings(job_id: str, payload: OcrSettingsPayload) -> dict:
     else:
         active_lines = list(raw_lines)
 
+    state = get_job(job_id)
+    sanitized = _sanitize_ocr_document(
+        {"lines": active_lines, "rawLines": raw_lines},
+        int(state.get("width") or 0), int(state.get("height") or 0), job_id)
+    active_lines, raw_lines = sanitized["lines"], sanitized["rawLines"]
     rev = ocr_revision(active_lines)
     doc["lines"] = active_lines
     doc["rawLines"] = raw_lines
@@ -2198,7 +2207,44 @@ def _gap_cut(lines: list, height: int, bottom: bool) -> int:
     return int((best[0] + best[1]) // 2)
 
 
-def _new_job(image: Image.Image, lines: list | None, base_ocr: dict | None, mode: str = "batch") -> dict:
+OCR_BOUNDS_TOLERANCE = 1.0   # گرد کردن مختصات اجازه دارد یک پیکسل از کادر بیرون بزند
+
+
+def _line_inside(line: dict, width: int, height: int) -> bool:
+    quad = line.get("quad") or []
+    if not quad:
+        return False
+    xs = [float(point[0]) for point in quad]
+    ys = [float(point[1]) for point in quad]
+    return (min(xs) >= -OCR_BOUNDS_TOLERANCE and max(xs) <= width + OCR_BOUNDS_TOLERANCE
+            and min(ys) >= -OCR_BOUNDS_TOLERANCE and max(ys) <= height + OCR_BOUNDS_TOLERANCE)
+
+
+def _sanitize_ocr_document(document: dict, width: int, height: int, job_id: str = "") -> dict:
+    """خطوطی را که کادرشان بیرون از تصویرِ همین کار است دور می‌ریزد.
+
+    برشِ صفحه (stitch) و هر برش دیگری تصویر را کوچک می‌کند؛ اگر خطوطِ تصویرِ قبل از برش
+    بمانند، متنِ صفحهٔ کناری به این صفحه می‌چسبد و با بازسازی از ``rawLines`` دوباره زنده می‌شود.
+    """
+    if width <= 0 or height <= 0:
+        return document
+    dropped = 0
+    for key in ("lines", "rawLines"):
+        lines = document.get(key)
+        if not isinstance(lines, list):
+            continue
+        kept = [line for line in lines if _line_inside(line, width, height)]
+        dropped += len(lines) - len(kept)
+        document[key] = kept
+    if dropped:
+        diagnostics.log_event("ocr.lines.out_of_bounds", level=30,
+                              jobId=job_id or document.get("jobId"),
+                              dropped=dropped, width=width, height=height)
+    return document
+
+
+def _new_job(image: Image.Image, lines: list | None, base_ocr: dict | None, mode: str = "batch",
+             raw_lines: list | None = None) -> dict:
     """تصویر را به‌صورت کار تازه ذخیره می‌کند؛ اگر ``lines`` داده شود، OCR هم همراهش نوشته می‌شود."""
     root = Path(os.environ.get("T4_DATA_DIR", str(Path.home() / ".t4-translate"))) / "jobs"
     job_id = uuid.uuid4().hex
@@ -2213,13 +2259,34 @@ def _new_job(image: Image.Image, lines: list | None, base_ocr: dict | None, mode
         (workspace / "state.json.tmp").write_text(json.dumps(info), encoding="utf-8")
         os.replace(workspace / "state.json.tmp", workspace / "state.json")
         if lines is not None:
-            document = {**(base_ocr or {}), "jobId": job_id, "lines": lines, "revision": ocr_revision(lines)}
+            # آنچه از سند قبلی می‌آید نباید مختصاتِ تصویرِ بریده‌نشده را با خود ببرد.
+            base = {key: value for key, value in (base_ocr or {}).items()
+                    if key not in ("lines", "rawLines", "revision")}
+            document = {**base, "jobId": job_id, "lines": list(lines),
+                        "rawLines": list(raw_lines if raw_lines is not None else lines),
+                        "revision": ocr_revision(lines)}
+            document = _sanitize_ocr_document(document, image.width, image.height, job_id)
             (workspace / "ocr.json.tmp").write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
             os.replace(workspace / "ocr.json.tmp", workspace / "ocr.json")
     except Exception:
         shutil.rmtree(workspace, ignore_errors=True)
         raise
     return info
+
+
+def _raw_lines(document: dict) -> list:
+    """خطوطِ کاملِ OCR یک کار، حتی خط‌هایی که فیلترِ مایل کنار گذاشته است."""
+    raw = document.get("rawLines")
+    return list(raw) if raw is not None else list(document.get("lines") or [])
+
+
+def _crop_lines(lines: list, cut: int, bottom: bool) -> list:
+    """خطوطی که کامل در یک سمتِ خطِ برش می‌افتند (بالا: تا cut، پایین: از cut)."""
+    if bottom:
+        return [line for line in lines
+                if min((pt[1] for pt in line["quad"]), default=0) >= cut]
+    return [line for line in lines
+            if max((pt[1] for pt in line["quad"]), default=0) <= cut]
 
 
 def _shift_lines(lines: list, dy: int) -> list:
@@ -2251,14 +2318,15 @@ def batch_stitch(body: SeamInput) -> dict:
     strip = Image.new("RGB", (width, tail_a.height + head_b.height), (255, 255, 255))
     strip.paste(tail_a, (0, 0))
     strip.paste(head_b, (0, tail_a.height))
-    lines_a = [line for line in upper_ocr.get("lines") or []
-               if max((pt[1] for pt in line["quad"]), default=0) <= cut_upper]
-    lines_b = _shift_lines([line for line in lower_ocr.get("lines") or []
-                            if min((pt[1] for pt in line["quad"]), default=0) >= cut_lower], -cut_lower)
+    lines_a = _crop_lines(upper_ocr.get("lines") or [], cut_upper, bottom=False)
+    lines_b = _shift_lines(_crop_lines(lower_ocr.get("lines") or [], cut_lower, bottom=True), -cut_lower)
+    # rawLines هم باید اندازهٔ تصویرِ بریده‌شده باشد؛ وگرنه دکمهٔ فیلتر مایل خطوطِ صفحهٔ کناری را زنده می‌کند.
+    raw_a = _crop_lines(_raw_lines(upper_ocr), cut_upper, bottom=False)
+    raw_b = _shift_lines(_crop_lines(_raw_lines(lower_ocr), cut_lower, bottom=True), -cut_lower)
     try:
-        upper_job = _new_job(top_img, lines_a, upper_ocr)
+        upper_job = _new_job(top_img, lines_a, upper_ocr, raw_lines=raw_a)
         seam_job = _new_job(strip, None, None)
-        lower_job = _new_job(rest_img, lines_b, lower_ocr)
+        lower_job = _new_job(rest_img, lines_b, lower_ocr, raw_lines=raw_b)
     finally:
         for image in (top_img, tail_a, head_b, rest_img, strip):
             image.close()
