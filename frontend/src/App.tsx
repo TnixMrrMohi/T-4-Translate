@@ -7,7 +7,6 @@ import {OcrBoxEditor} from './OcrBoxEditor';
 import {TextLayoutEditor} from './TextLayoutEditor';
 import SystemPanel from './SystemPanel';
 import {BatchPanel} from './BatchPanel';
-import {ProjectManagerModal} from './ProjectManagerModal';
 import {copyToClipboard} from './clipboard';
 import {DEFAULT_TRANSLATION_PROMPT, getStoredPromptTemplate} from './promptTemplate';
 import type {LayoutDoc, TextOverrides} from './TextLayoutEditor';
@@ -723,6 +722,9 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
   const [regionEdit, setRegionEdit] = useState(false);
   // ویرایش کادرهای آبی (خط) و قرمز (بالن) روی تصویر اصلی.
   const [boxEdit, setBoxEdit] = useState(false);
+  const [boxFinishing, setBoxFinishing] = useState(false);
+  // «همین حالا ذخیره کن» ویرایشگر کادرها؛ با پایان ویرایش صدایش می‌زنیم.
+  const boxFlushRef = useRef<(() => Promise<void>) | null>(null);
   const [regionAreas, setRegionAreas] = useState<CleanArea[]>([]);
   const [regionPick, setRegionPick] = useState<number | null>(null);
   const [regionEdits, setRegionEdits] = useState<Record<number, number[]>>({});
@@ -865,6 +867,25 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
   const regionBox = (area: CleanArea) => regionEdits[area.number]
     ?? (area.cleanBox && area.cleanBox.length === 4 ? area.cleanBox : null)
     ?? (area.area && area.area.length === 4 ? area.area : area.bbox);
+
+  /** پایان ویرایش کادرها: اول کادرهای ذخیره‌نشده نوشته می‌شوند، بعد تصویر داخل
+   * همین مودال با نسخهٔ تازه خوانده می‌شود؛ وگرنه پیش‌نمایشِ کش‌شدهٔ قبلی می‌ماند. */
+  const toggleBoxEdit = async () => {
+    if (!boxEdit) {
+      setBoxEdit(true);
+      setRegionEdit(false);
+      setRegionPick(null);
+      return;
+    }
+    const flush = boxFlushRef.current;
+    if (flush) {
+      setBoxFinishing(true);
+      await flush().catch(() => {});
+      setBoxFinishing(false);
+    }
+    setBoxEdit(false);
+    setRegionVersion(value => value + 1);
+  };
 
   const saveRegion = async (number: number, box: number[] | null) => {
     try {
@@ -1016,8 +1037,8 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
               )}
               {kind === 'ocr' && editableRegions && pageWidth > 0 && (
                 <button type="button" className={boxEdit ? 'ocr' : 'ghost'} aria-pressed={boxEdit}
-                  onClick={() => {setBoxEdit(value => !value); setRegionEdit(false); setRegionPick(null);}}>
-                  {boxEdit ? 'پایان ویرایش کادرهای خطوط' : 'ویرایش کادرهای خطوط و بالن‌ها'}
+                  disabled={boxFinishing} onClick={() => void toggleBoxEdit()}>
+                  {boxEdit ? 'پایان ویرایش کادرها' : 'ویرایش کادرها'}
                 </button>
               )}
               <a href={fullUrl} download={downloadName ?? `${kind}.png`}>دانلود</a>
@@ -1025,11 +1046,6 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
             </span>
           </div>
           {tall && <p style={{color: '#f2c14e', fontSize: '13px', margin: '0 0 8px'}}>این صفحه بلند است؛ کل صفحه نمایش داده می‌شود. برای خواندن متن روی «+» بزنید یا روی تصویر کلیک کنید تا به عرض صفحه در بیاید.</p>}
-          <p className="modal-hint" aria-live="polite">
-            {zoom >= LAST_ZOOM
-              ? 'بالاترین پله (۲۰۰٪)'
-              : `${Math.round(zoom * 100)}٪ — کلیک روی تصویر: یک پله بالاتر`}
-          </p>
           {kind === 'ocr' && editableRegions && regionEdit && (
             <div className="ocr-region-toolbar" role="group" aria-label="ویرایش کادرهای OCR"
               onKeyDown={event => {
@@ -1067,7 +1083,11 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
             {kind === 'ocr' && editableRegions && boxEdit ? (
               <div style={{width: `${Math.round(zoom * 100)}%`, maxWidth: 'none', margin: '0 auto'}}>
                 <OcrBoxEditor jobId={jobId} imageSrc={`/api/jobs/${jobId}/source.img`} imageAlt={alt}
-                  onDirty={() => setRegionVersion(value => value + 1)} />
+                  onDirty={() => setRegionVersion(value => value + 1)}
+                  onFlushReady={flush => {
+                    boxFlushRef.current = flush;
+                    return () => {if (boxFlushRef.current === flush) boxFlushRef.current = null;};
+                  }} />
               </div>
             ) : (
             <div
@@ -1273,7 +1293,6 @@ export function App() {
     }
   });
 
-  const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
   const [initialBatchFiles, setInitialBatchFiles] = useState<File[]>([]);
@@ -2993,12 +3012,6 @@ export function App() {
 
       {dialog && <Dialog request={dialog} onClose={closeDialog} />}
 
-      <ProjectManagerModal
-        open={projectModalOpen}
-        activeProjectId={activeProjectId || undefined}
-        onClose={() => setProjectModalOpen(false)}
-        onSelectProject={handleSelectProject}
-      />
     </main>
   );
 }

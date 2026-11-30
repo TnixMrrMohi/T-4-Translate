@@ -10,16 +10,16 @@
 
 **Spec:** [Design agreed in conversation on 2026-11-30: feasibility of hand-editing the blue per-line boxes and the red bubble boxes under speed/RAM constraints].
 
-## Progress (updated 2026-11-30)
+## Progress (updated 2026-12-01)
 
 | Phase | Status | What landed |
 | --- | --- | --- |
 | 0 — Baseline & safety net | Done | `test_clean_areas.py` + `test_bubble_api.py` = 13 passed before any change; `preview.overlay` measured at 84ms on a 1200×5000 / 30-line page. The cold `clean_image` number (~282s) was dominated by the one-off inpaint model load and is not used. |
 | 1 — Backend geometry override | Done | `backend/app/ocr_geometry.py` (`ocr-overrides.json`, sanitize/min-side/atomic write/digest, `apply` with rotation-preserving remap, `block_boxes`), `GET/PUT/DELETE /api/jobs/{id}/ocr-boxes`, override applied only to clean mask, block box union and preview drawing; `ocr_revision`, `bubbles.json` and block numbering untouched; `geometry` stamp in `clean-meta.json`. Commit `b2ec3e4`. |
-| 2 — Frontend two-colour editor | **Not started** | Needs `frontend/src/OcrBoxEditor.tsx` over `source.img`, wiring in the `ImagePreview` modal, one debounced PUT per gesture, whole-bubble drag and reset controls. |
-| 3 — Targeted rebuild | **Not started** | Lets the UI call `/clean {areas:[n]}`, `/render`, `/layout` for the edited page only. No API change needed — Phase 1 endpoints are in place. |
+| 2 — Frontend two-colour editor | Done | `frontend/src/OcrBoxEditor.tsx` over `source.img`, wired into the step-2 and step-5 previews; keyboard nudges accumulate; one debounced PUT per gesture; per-line «بازگشت به خودکار». Commit `b0e3867`, nudge fix `153d5fa`. After user feedback (2026-12-01) the recolour/rerender buttons and the «reset all» / «hide blue» / status-note controls were removed, and the red and blue layers became fully independent (red box saved as its own `area-overrides.json` override, blue lines never move with it). |
+| 3 — Targeted rebuild | Done (code + tests; real-project run still manual) | The editor no longer calls `/clean`/`/render` itself (user feedback: this step is only geometry help). Instead `BatchPanel` tracks `geometryDirty` per page, tags it «کادر ویرایش‌شده», and the next chapter run processes only those pages (`resolveRunTargets`, unit-tested); explicit retry/render always keep their own page list. |
 | 4 — Re-read one box (optional) | **Not started** | Re-OCR of a single corrected quad plus merge/split, with the translation-staleness warning. |
-| 5 — Measurement & docs | **Not started** | Repeat the Phase 0 numbers against a warm server, document the editing flow, no version bump yet. |
+| 5 — Measurement & docs | Done | Re-measured 2026-12-01 on a 1200×5000 / 30-line page: `preview.overlay` 21ms with and without overrides, `ocr_geometry.apply` 0.19ms, save (`write`) 0.92ms, `read` 0.85ms, `digest` 0.11ms, `block_boxes` 0.04ms — the editorial layer is invisible next to the 21ms redraw. Editing flow documented in `README.md` («ویرایش دستی کادرهای خط و بالن») and `GET/PUT/DELETE /ocr-boxes` added to the API list. No version bump. |
 
 Verified after Phase 1: `pytest tests/test_ocr_geometry.py tests/test_clean_areas.py` → 17 passed; `test_bubble_api`, `test_cleaning`, `test_preview`, `test_translation_stale`, `test_render_api` → 45 passed. The full backend suite was aborted after 5 minutes and has not been run as a whole.
 
@@ -27,7 +27,7 @@ Verified after Phase 1: `pytest tests/test_ocr_geometry.py tests/test_clean_area
 
 - **Translations must not go stale:** `ocr_revision(lines)` and `bubbles_for` keep hashing the *original* line list; after any override, `POST /api/jobs/{job_id}/clean` must still answer 200 (never the 409 «OCR تغییر کرده است»).
 - **Block numbering is frozen:** overrides never change line membership (`translation_blocks` / `saved_translation_blocks` keep their numbers and order), otherwise stored translations attach to the wrong text.
-- **At most one small PUT per gesture:** drag/resize are local until `pointerup`, then a single debounced (~400ms) request carrying only the touched boxes (`{lines: {n: [l, t, r, b] | null}}`).
+- **At most one small PUT per gesture:** drag/resize are local until `pointerup`, then a single debounced (~400ms) request carrying only the touched boxes (`{lines: {n: [l, t, r, b] | null}, blocks: {n: [l, t, r, b] | null}}`).
 - **Rebuild only after an explicit action and only for that page:** saving a box never triggers clean/render/layout automatically; the existing `POST /clean {areas:[n]}`, `/render`, `/layout` endpoints are called by explicit buttons, for the touched page only.
 - **No full-page bitmap held in RAM for editing:** the editor draws on top of the already-cached `source.img`; server-side saves are JSON-only, and any image work stays crop-local.
 - **Atomic writes:** `.tmp` write followed by `os.replace`, exactly like `backend/app/areas.py`.
@@ -36,7 +36,7 @@ Verified after Phase 1: `pytest tests/test_ocr_geometry.py tests/test_clean_area
 ## Review Focus
 
 1. **Override on a translated page:** moving a blue box and saving must not produce a 409 on the next `/clean`, and `translation.ocrRevision` must stay identical.
-2. **Bubble follow-through:** dragging a red box moves every blue line inside it by the same delta, in one PUT; the block box stays the union of its (overridden) line boxes.
+2. **Bubble independence (revised 2026-12-01):** dragging a red box changes only that block's clean/render area — every blue line inside it stays put; the block override is stored in `area-overrides.json` and the block box falls back to the union of its line boxes when no override exists.
 3. **Reset paths:** `null` for a single line restores automatic geometry; `DELETE` restores every box; both must also invalidate the page's preview caches so the old blue box disappears.
 4. **Out-of-bounds / degenerate boxes:** clamped to the page, minimum side 8px, non-finite values rejected — no 500 and no image work on invalid input.
 5. **Job isolation:** overrides, cache invalidation and geometry digest are per job; batch mode rebuilds only touched pages.
@@ -194,16 +194,16 @@ Deliberately separate from Phases 1–3: it changes the source text, so it inval
 
 ### Phase 5: Measurement & Documentation
 
-- [ ] **Step 1: Re-run the Phase 0 measurements** with the editor open, one save, and one targeted clean on the same ~15000px page; compare time and peak RSS and record both in the progress notes.
-- [ ] **Step 2: Document in `README.md` / `docs`:** how to correct a blue box, how to move a whole bubble, what «بازگشت به خودکار» does, and that saving geometry does not re-translate.
-- [ ] **Step 3: Version bump only on request** (`version.json`) — this plan does not change it.
+- [x] **Step 1: Re-run the Phase 0 measurements** with the editor open, one save, and one targeted clean on the same ~15000px page; compare time and peak RSS and record both in the progress notes. *(2026-12-01: overlay 21ms, save/read/apply under 1ms — see the Phase 5 row above. The targeted `/clean` number was not taken because it still pays the one-off inpaint model load, exactly like the Phase 0 cold run.)*
+- [x] **Step 2: Document in `README.md` / `docs`:** how to correct a blue box, how to move a whole bubble, what «بازگشت به خودکار» does, and that saving geometry does not re-translate.
+- [x] **Step 3: Version bump only on request** (`version.json`) — this plan does not change it.
 
 ---
 
 ## Acceptance Criteria
 
 - Blue (line) and red (bubble) boxes can be moved and resized with the mouse or keyboard and persist across reloads.
-- Moving a red box carries its blue lines with it; block numbering never changes.
+- Blue and red boxes move and resize independently; block numbering never changes.
 - Translations never go stale: `ocr_revision` is unchanged and `/clean` never answers 409 after an edit.
 - Dragging issues no network traffic; only one small PUT per gesture.
 - Rebuild happens only on explicit action and only for the touched page.

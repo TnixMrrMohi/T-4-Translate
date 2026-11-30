@@ -1,7 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import React from 'react';
-import {OcrBoxEditor, remapBox, shiftBox} from './OcrBoxEditor';
+import {OcrBoxEditor, resizeBox, shiftBox} from './OcrBoxEditor';
 
 type Call = {url: string; init?: RequestInit; body?: any};
 
@@ -49,8 +49,8 @@ function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', target: HTML
 
 const putCalls = (calls: Call[]) => calls.filter(call => call.init?.method === 'PUT');
 const flushDebounce = () => waitFor(() =>
-  expect(putCalls(vi.mocked(fetch).mock.calls.map(([url, init]) => ({url: String(url), init})))
-    .some(call => call.url.includes('/ocr-boxes'))).toBe(true),
+  expect(putCalls(vi.mocked(fetch).mock.calls.map(([url, init]) => ({url: String(url), init}))).length)
+    .toBeGreaterThan(0),
 {timeout: 3000});
 
 beforeEach(() => {
@@ -83,24 +83,47 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
     const puts = putCalls(calls);
     expect(puts).toHaveLength(1);
     expect(puts[0].body?.lines['1']).toEqual([60, 15, 150, 45]);
+    expect(puts[0].body?.blocks).toEqual({});
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it('کشیدن کادر قرمز همهٔ خطوط داخلش را با همان جابه‌جایی در یک PUT می‌برد', async () => {
+  it('کشیدن کادر قرمز فقط کادر همان ناحیه را در یک PUT می‌فرستد و خطوط آبی را حرکت نمی‌دهد', async () => {
     const calls = mockFetch();
     fakeLayout();
     render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
     const block = await screen.findByRole('button', {name: 'کادر ناحیهٔ ۱'});
+    const line = screen.getByRole('button', {name: 'کادر خط ۱'});
     pointer('pointerdown', block, 0, 0);
     pointer('pointermove', block, 30, 20);
     pointer('pointerup', block);
     await flushDebounce();
     const puts = putCalls(calls);
     expect(puts).toHaveLength(1);
-    expect(puts[0].body?.lines['1']).toEqual([40, 30, 130, 60]);
-    expect(puts[0].body?.lines['2']).toEqual([50, 70, 150, 100]);
-    expect(puts[0].body?.lines['3']).toBeUndefined();
+    expect(puts[0].body?.lines).toEqual({});
+    expect(puts[0].body?.blocks['1']).toEqual([40, 30, 150, 100]);
+    expect(puts[0].body?.blocks['2']).toBeUndefined();
+    expect(line).toHaveStyle({left: '2.5%', top: `${10 / 300 * 100}%`});
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('نوار داخلی کادر قرمز حتی وقتی خط آبی چسبیده باشد کادر قرمز را می‌گیرد', async () => {
+    const calls = mockFetch();
+    fakeLayout();
+    const {container} = render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
+    await screen.findByRole('button', {name: 'کادر ناحیهٔ ۱'});
+    const grip = container.querySelector('.ocr-box-grip-top') as HTMLElement | null;
+    expect(grip).not.toBeNull();
+    expect(grip).toHaveStyle({height: '8px'});
+    pointer('pointerdown', grip!, 0, 0);
+    pointer('pointermove', grip!, 30, 20);
+    pointer('pointerup', grip!);
+    await flushDebounce();
+    const puts = putCalls(calls);
+    expect(puts).toHaveLength(1);
+    expect(puts[0].body?.blocks['1']).toEqual([40, 30, 150, 100]);
+    expect(puts[0].body?.lines).toEqual({});
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -123,7 +146,7 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
     vi.unstubAllGlobals();
   });
 
-  it('«بازگشت به خودکار» مقدار null را می‌فرستد', async () => {
+  it('«بازگشت به خودکار» خط مقدار null را می‌فرستد', async () => {
     const doc = {...DOC, lines: DOC.lines.map(line =>
       line.number === 1 ? {...line, overridden: true} : line)};
     const calls = mockFetch();
@@ -133,8 +156,8 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
     render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
     const line = await screen.findByRole('button', {name: 'کادر خط ۱'});
     pointer('pointerdown', line);
-    await screen.findByRole('button', {name: 'بازگشت به خودکار'});
-    fireEvent.click(screen.getByRole('button', {name: 'بازگشت به خودکار'}));
+    const reset = await screen.findByRole('button', {name: 'بازگشت به خودکار'});
+    fireEvent.click(reset);
     await flushDebounce();
     const puts = putCalls(calls);
     expect(puts).toHaveLength(1);
@@ -143,13 +166,15 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
     vi.unstubAllGlobals();
   });
 
-  it('«پنهان‌کردن کادرهای آبی» فقط کادرهای آبی را برمی‌دارد', async () => {
+  it('کنترل‌های حذف‌شده و پیام‌های وضعیت را نشان نمی‌دهد', async () => {
     mockFetch();
     render(<OcrBoxEditor jobId="j1" imageSrc="/img.png" />);
     await screen.findByRole('button', {name: 'کادر خط ۱'});
-    fireEvent.click(screen.getByRole('button', {name: 'پنهان‌کردن کادرهای آبی'}));
-    expect(screen.queryByRole('button', {name: 'کادر خط ۱'})).not.toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'کادر ناحیهٔ ۱'})).toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'پنهان‌کردن کادرهای آبی'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'بازگشت همه به خودکار'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'پاک‌سازی مجدد این ناحیه'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'درج دوبارهٔ ترجمه'})).not.toBeInTheDocument();
+    expect(screen.queryByText('کادرها خودکارند')).not.toBeInTheDocument();
     vi.unstubAllGlobals();
   });
 });
@@ -160,8 +185,17 @@ describe('ریاضی کادرها', () => {
     expect(shiftBox([10, 10, 50, 40], 80, 90, 100, 100)).toEqual([60, 70, 100, 100]);
   });
 
-  it('remapBox خطوط داخل کادر قرمز را با حفظ نسبت جابه‌جا می‌کند', () => {
-    expect(remapBox([20, 50, 120, 80], [10, 10, 120, 80], [110, 10, 220, 80]))
-      .toEqual([120, 50, 220, 80]);
+  it('resizeBox از گوشه اندازه را عوض می‌کند و حداقل ۸ پیکسل را نگه می‌دارد', () => {
+    expect(resizeBox([10, 10, 110, 80], 'nw', -5, 5, 200, 200)).toEqual([5, 15, 110, 80]);
+    expect(resizeBox([10, 10, 110, 80], 'nw', 200, 200, 200, 200)).toEqual([102, 72, 110, 80]);
+  });
+
+  it('resizeBox لبهٔ ثابت را جابه‌جا نمی‌کند وقتی گوشهٔ متحرک از آن رد می‌شود', () => {
+    // کشیدن گوشهٔ پایین‌راست به سمت چپ/بالا نباید لبهٔ چپ/بالا را با خود ببرد.
+    expect(resizeBox([10, 10, 110, 80], 'se', -200, -200, 200, 200)).toEqual([10, 10, 18, 18]);
+    expect(resizeBox([10, 10, 110, 80], 'e', -200, 0, 200, 200)).toEqual([10, 10, 18, 80]);
+    expect(resizeBox([10, 10, 110, 80], 's', 0, -200, 200, 200)).toEqual([10, 10, 110, 18]);
+    // و بیرون‌رفتن از لبهٔ صفحه فقط همان لبهٔ متحرک را متوقف می‌کند.
+    expect(resizeBox([10, 10, 110, 80], 'se', 500, 500, 200, 200)).toEqual([10, 10, 200, 200]);
   });
 });

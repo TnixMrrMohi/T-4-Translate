@@ -20,7 +20,7 @@ type OcrBoxesDoc = {
 
 type Selection = {kind: 'line' | 'block'; number: number};
 type DragMode = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-type BlockDrag = {number: number; mode: DragMode; x: number; y: number; origin: number[]; start: Record<number, number[]>; target: number[]};
+type BlockDrag = {number: number; mode: DragMode; x: number; y: number; origin: number[]; target: number[]};
 
 export interface OcrBoxEditorProps {
   jobId: string;
@@ -36,12 +36,14 @@ export interface OcrBoxEditorProps {
   onSaved?: (boxes: OcrBox[]) => void;
   /** کادر این صفحه عوض شده (dirty=true) یا صفحه کاملاً بازسازی شده (dirty=false). */
   onDirty?: (jobId: string, dirty: boolean) => void;
-  /** پاک‌سازی/درج این صفحه دوباره انجام شد؛ تصویرهای بیرون از ویرایشگر تازه شوند. */
-  onRebuilt?: (jobId: string) => void;
+  /** تابع «همین حالا هر کادر ذخیره‌نشده را بنویس و تا پایانش صبر کن» را به والد می‌دهد. */
+  onFlushReady?: (flush: () => Promise<void>) => (() => void) | void;
 }
 
 const COMMIT_DELAY_MS = 400;
 const MIN_SIDE = 8;
+/** ضخامت نوار داخلی دور کادر قرمز برای گرفتنش، حتی وقتی خط آبی چسبیده است. */
+export const GRIP_PX = 8;
 const HANDLES: Array<{mode: DragMode; x: number; y: number; cursor: string}> = [
   {mode: 'nw', x: 0, y: 0, cursor: 'nwse-resize'},
   {mode: 'n', x: 0.5, y: 0, cursor: 'ns-resize'},
@@ -68,26 +70,18 @@ export function shiftBox(box: number[], dx: number, dy: number, width: number, h
   return [box[0] + shiftX, box[1] + shiftY, box[2] + shiftX, box[3] + shiftY];
 }
 
-/** تغییر اندازهٔ یک کادر از یک لبه/گوشه، بدون بیرون رفتن از صفحه (همان ریاضی RegionEditor). */
+/** تغییر اندازهٔ یک کادر از یک لبه/گوشه، بدون بیرون رفتن از صفحه (همان ریاضی RegionEditor).
+ *
+ * هر لبهٔ متحرک فقط بین لبهٔ مقابل (به‌فاصلهٔ MIN_SIDE) و لبهٔ صفحه محدود می‌شود؛
+ * پس کشیدن یک گوشه به بیرونِ لبهٔ مقابل، لبهٔ ثابت را جابه‌جا نمی‌کند.
+ */
 export function resizeBox(origin: number[], mode: DragMode, dx: number, dy: number, width: number, height: number): number[] {
   let [left, top, right, bottom] = origin;
-  if (mode.includes('w')) left += dx;
-  if (mode.includes('e')) right += dx;
-  if (mode.includes('n')) top += dy;
-  if (mode.includes('s')) bottom += dy;
-  left = Math.max(0, Math.min(left, right - MIN_SIDE));
-  top = Math.max(0, Math.min(top, bottom - MIN_SIDE));
-  right = Math.max(left + MIN_SIDE, Math.min(right, width));
-  bottom = Math.max(top + MIN_SIDE, Math.min(bottom, height));
+  if (mode.includes('w')) left = Math.max(0, Math.min(left + dx, right - MIN_SIDE));
+  if (mode.includes('e')) right = Math.min(width, Math.max(right + dx, left + MIN_SIDE));
+  if (mode.includes('n')) top = Math.max(0, Math.min(top + dy, bottom - MIN_SIDE));
+  if (mode.includes('s')) bottom = Math.min(height, Math.max(bottom + dy, top + MIN_SIDE));
   return [left, top, right, bottom];
-}
-
-/** کادر را با حفظ نسبت‌هایش از یک محدوده به محدودهٔ دیگر می‌برد (کشیدن کادر قرمز). */
-export function remapBox(box: number[], from: number[], to: number[]): number[] {
-  const scaleX = (to[2] - to[0]) / Math.max(1, from[2] - from[0]);
-  const scaleY = (to[3] - to[1]) / Math.max(1, from[3] - from[1]);
-  return [to[0] + (box[0] - from[0]) * scaleX, to[1] + (box[1] - from[1]) * scaleY,
-          to[0] + (box[2] - from[0]) * scaleX, to[1] + (box[3] - from[1]) * scaleY].map(value => Math.round(value));
 }
 
 async function readError(response: Response, fallback: string): Promise<string> {
@@ -98,12 +92,13 @@ async function readError(response: Response, fallback: string): Promise<string> 
 /**
  * ویرایش دستی کادرهای آبی (هر خط) و قرمز (هر بالن) روی تصویر اصلی.
  *
- * کشیدن هیچ درخواستی نمی‌فرستد؛ فقط در پایان حرکت کادر عوض‌شده در صف می‌رود و پس از
- * یک مکث کوتاه با یک PUT کوچک ذخیره می‌شود. کشیدن کادر قرمز همهٔ خطوط داخلش را با
- * همان جابه‌جایی (و نسبت اندازه) می‌برد. ذخیرهٔ کادر هرگز پاک‌سازی/درج را اجرا نمی‌کند.
+ * دو لایه مستقل‌اند: جابه‌جایی خط آبی فقط همان خط را عوض می‌کند و جابه‌جایی کادر
+ * قرمز فقط ناحیهٔ پاک‌سازی همان بلوک را. کشیدن هیچ درخواستی نمی‌فرستد؛ فقط در پایان
+ * حرکت یک PUT کوچک با همان کادرهای عوض‌شده می‌رود. ذخیرهٔ کادر هرگز پاک‌سازی یا
+ * درج ترجمه را اجرا نمی‌کند.
  */
 export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp = 0, height: heightProp = 0,
-                              active = true, onBusyChange, onSaved, onDirty, onRebuilt}: OcrBoxEditorProps) {
+                              active = true, onBusyChange, onSaved, onDirty, onFlushReady}: OcrBoxEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
@@ -111,22 +106,21 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined');
   const [doc, setDoc] = useState<OcrBoxesDoc | null>(null);
   const [boxes, setBoxes] = useState<Record<number, number[]>>({});
+  const [blockBoxes, setBlockBoxes] = useState<Record<number, number[]>>({});
   const [overridden, setOverridden] = useState<Record<number, boolean>>({});
   const [selected, setSelected] = useState<Selection | null>(null);
-  const [hideLines, setHideLines] = useState(false);
-  const [note, setNote] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [rebuilding, setRebuilding] = useState(false);
-  // کادرهایی که بعد از یک مکث یک‌جا ذخیره می‌شوند (null = بازگشت به خودکار).
-  const pending = useRef<Record<number, number[] | null>>({});
+  const [error, setError] = useState('');
+  // کادرهایی که بعد از یک مکث با یک PUT ذخیره می‌شوند (null = بازگشت به خودکار).
+  const pendingLines = useRef<Record<number, number[] | null>>({});
+  const pendingBlocks = useRef<Record<number, number[] | null>>({});
   const timer = useRef<number | null>(null);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const blockDrag = useRef<BlockDrag | null>(null);
   const lines = doc?.lines ?? [];
   const blocks = doc?.blocks ?? [];
   // آخرین وضعیت برای callbackهایی که بعد از await اجرا می‌شوند.
-  const latest = useRef({lines, boxes, overridden});
-  latest.current = {lines, boxes, overridden};
+  const latest = useRef({lines, boxes, blockBoxes, overridden});
+  latest.current = {lines, boxes, blockBoxes, overridden};
 
   const width = widthProp || doc?.width || 0;
   const height = heightProp || doc?.height || 0;
@@ -138,6 +132,11 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
     if (alive.current) {
       setDoc(data);
       setBoxes(Object.fromEntries((data.lines ?? []).filter(line => isBox(line.box)).map(line => [line.number, line.box])));
+      const blockMap: Record<number, number[]> = {};
+      for (const block of data.blocks ?? []) {
+        if (isBox(block.box)) blockMap[block.number] = block.box;
+      }
+      setBlockBoxes(blockMap);
       setOverridden(Object.fromEntries((data.lines ?? []).filter(line => line.overridden).map(line => [line.number, true])));
     }
     return data;
@@ -161,10 +160,12 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
       alive.current = false;
       if (timer.current !== null) window.clearTimeout(timer.current);
       // کادر عوض‌شده‌ای که هنوز ذخیره نشده با بسته‌شدن ویرایشگر گم نمی‌شود.
-      const payload = pending.current;
-      if (Object.keys(payload).length) {
+      const linesPayload = pendingLines.current;
+      const blocksPayload = pendingBlocks.current;
+      if (Object.keys(linesPayload).length || Object.keys(blocksPayload).length) {
         void fetch(`/api/jobs/${jobId}/ocr-boxes`, {method: 'PUT', keepalive: true,
-          headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lines: payload})}).catch(() => {});
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({lines: linesPayload, blocks: blocksPayload})}).catch(() => {});
       }
     };
   }, [jobId]);
@@ -172,59 +173,96 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
   useEffect(() => {
     if (!visible || started.current) return;
     started.current = true;
-    fetchDoc().catch(error => {if (alive.current) setNote(error instanceof Error ? error.message : 'خواندن کادرها ناموفق بود.');});
+    fetchDoc().catch(error => {
+      if (alive.current) setError(error instanceof Error ? error.message : 'خواندن کادرها ناموفق بود.');
+    });
   }, [visible]);
 
-  /** ذخیرهٔ صفِ کادرها؛ درخواست‌ها پشت سر هم اجرا می‌شوند تا پاسخ‌ها روی هم نیفتند. */
+  /** ذخیرهٔ صف؛ درخواست‌ها پشت سر هم اجرا می‌شوند تا پاسخ‌ها روی هم نیفتند. */
   const flush = () => {
-    const payload = pending.current;
-    pending.current = {};
+    const linePayload = pendingLines.current;
+    const blockPayload = pendingBlocks.current;
+    pendingLines.current = {};
+    pendingBlocks.current = {};
     timer.current = null;
-    if (!Object.keys(payload).length) return;
+    if (!Object.keys(linePayload).length && !Object.keys(blockPayload).length) return;
     chain.current = chain.current.then(async () => {
-      if (alive.current) setSaving(true);
       onBusyChange?.(true);
-      const resets = Object.values(payload).some(value => value === null);
+      const resets = [...Object.values(linePayload), ...Object.values(blockPayload)].some(value => value === null);
       try {
         const response = await fetch(`/api/jobs/${jobId}/ocr-boxes`, {
-          method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lines: payload}),
+          method: 'PUT', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({lines: linePayload, blocks: blockPayload}),
         });
         if (!response.ok) throw new Error(await readError(response, 'ذخیرهٔ کادر ناموفق بود.'));
         let marks = latest.current.overridden;
         if (resets) {
-          // کادر خودکارِ خط را فقط سرور می‌داند؛ فهرست تازه خوانده می‌شود.
+          // کادر خودکار را فقط سرور می‌داند؛ فهرست تازه خوانده می‌شود.
           await fetchDoc();
         } else {
-          const saved = (await response.json().catch(() => ({}))) as {boxes?: Record<string, number[]>};
+          const saved = (await response.json().catch(() => ({}))) as {
+            boxes?: Record<string, number[]>; blockBoxes?: Record<string, number[]>;
+          };
           if (saved.boxes) {
             marks = Object.fromEntries(Object.keys(saved.boxes).map(key => [Number(key), true]));
             if (alive.current) setOverridden(marks);
           }
+          if (saved.blockBoxes && alive.current) {
+            setBlockBoxes(Object.fromEntries(Object.entries(saved.blockBoxes)
+              .filter(([, box]) => isBox(box)).map(([key, box]) => [Number(key), box])));
+          }
         }
+        if (alive.current) setError('');
         onDirty?.(jobId, true);
         const now = latest.current;
         onSaved?.(now.lines.map(line => ({...line, box: now.boxes[line.number] ?? line.box,
           overridden: Boolean(marks[line.number])})));
-        if (alive.current) setNote(resets ? 'کادر خودکار برگشت و پیش‌نمایش بازسازی شد.' : 'کادر ذخیره شد؛ پاک‌سازی و درج تا زمانی که خودتان بخواهید اجرا نمی‌شوند.');
       } catch (error) {
-        if (alive.current) setNote(error instanceof Error ? error.message : 'ذخیرهٔ کادر ناموفق بود.');
+        if (alive.current) setError(error instanceof Error ? error.message : 'ذخیرهٔ کادر ناموفق بود.');
         await fetchDoc().catch(() => {});
       } finally {
-        if (alive.current) setSaving(false);
         onBusyChange?.(false);
       }
     });
   };
 
-  const queue = (number: number, box: number[] | null) => {
-    pending.current[number] = box;
+  /** همهٔ کادرهای صف را بی‌درنگ می‌نویسد و تا پایان درخواست صبر می‌کند؛ والد پیش از
+   * تازه‌کردن پیش‌نمایش همین را صدا می‌زند تا ذخیره قطعی شود (بدون تأخیر زمانی). */
+  const flushNow = async () => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    flush();
+    await chain.current;
+  };
+  const flushNowRef = useRef(flushNow);
+  flushNowRef.current = flushNow;
+  const registerFlush = useRef(onFlushReady);
+  registerFlush.current = onFlushReady;
+  useEffect(() => {
+    const register = registerFlush.current;
+    if (!register) return;
+    const unsubscribe = register(() => flushNowRef.current());
+    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+  }, []);
+
+  const schedule = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(flush, COMMIT_DELAY_MS);
   };
+  const queueLine = (number: number, box: number[] | null) => {
+    pendingLines.current[number] = box;
+    schedule();
+  };
+  const queueBlock = (number: number, box: number[] | null) => {
+    pendingBlocks.current[number] = box;
+    schedule();
+  };
 
   const select = (kind: Selection['kind'], number: number) => setSelected({kind, number});
-  const blockBox = (block: OcrBlockBox) => union(block.lines.map(number => latest.current.boxes[number]).filter(isBox));
-  const overriddenCount = Object.values(overridden).filter(Boolean).length;
+  const blockBox = (block: OcrBlockBox) => latest.current.blockBoxes[block.number]
+    ?? (isBox(block.box) ? block.box : union(block.lines.map(number => latest.current.boxes[number]).filter(isBox)));
 
   const selectedLine = selected?.kind === 'line' ? lines.find(line => line.number === selected.number) ?? null : null;
   const selectedBlock = selected?.kind === 'block'
@@ -232,7 +270,7 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
     : (selectedLine?.block != null ? blocks.find(block => block.number === selectedLine.block) ?? null : null);
 
   const nudge = (direction: [number, number]) => {
-    if (!selected || !width || !height || rebuilding || blockDrag.current) return;
+    if (!selected || !width || !height || blockDrag.current) return;
     if (selected.kind === 'line') {
       const box = boxes[selected.number];
       if (!box) return;
@@ -240,7 +278,7 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
       // فشار بعدی کلید جهت‌نما از پایهٔ تازه محاسبه شود (جمع‌شدن جابه‌جایی‌ها).
       const moved = shiftBox(box, direction[0], direction[1], width, height);
       setBoxes(old => ({...old, [selected.number]: moved}));
-      queue(selected.number, moved);
+      queueLine(selected.number, moved);
       return;
     }
     const block = blocks.find(item => item.number === selected.number);
@@ -248,21 +286,8 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
     if (!block || !origin) return;
     const moved = shiftBox(origin, direction[0], direction[1], width, height);
     if (moved.join() === origin.join()) return;
-    commitBlock(block.number, origin, moved);
-  };
-
-  /** خطوط یک ناحیه را از «مبدأ» به «مقصد» می‌برد و هر کدام را برای ذخیره در صف می‌گذارد. */
-  const commitBlock = (number: number, from: number[], to: number[]) => {
-    const block = blocks.find(item => item.number === number);
-    if (!block) return;
-    const moved: Record<number, number[]> = {};
-    block.lines.forEach(line => {
-      const box = latest.current.boxes[line];
-      if (box) moved[line] = remapBox(box, from, to);
-    });
-    if (!Object.keys(moved).length) return;
-    setBoxes(old => ({...old, ...moved}));
-    Object.entries(moved).forEach(([line, box]) => queue(Number(line), box));
+    setBlockBoxes(old => ({...old, [block.number]: moved}));
+    queueBlock(block.number, moved);
   };
 
   const onKey = (event: React.KeyboardEvent) => {
@@ -276,17 +301,13 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
     nudge(direction);
   };
 
-  /** کشیدن کادر قرمز (خودش یا دستگیره‌هایش): خطوط داخلش نسبت به مبدأ لحظهٔ شروع حرکت می‌کنند. */
+  /** کشیدن کادر قرمز فقط همان ناحیه را عوض می‌کند؛ خطوط آبی داخلش دست نمی‌خورند. */
   const blockDown = (block: OcrBlockBox, mode: DragMode, event: React.PointerEvent) => {
-    if (!active || rebuilding || blockBox(block) === null) return;
+    const origin = blockBox(block);
+    if (!active || !origin) return;
     select('block', block.number);
-    const start: Record<number, number[]> = {};
-    block.lines.forEach(line => {
-      const box = latest.current.boxes[line];
-      if (box) start[line] = box;
-    });
     blockDrag.current = {number: block.number, mode, x: event.clientX, y: event.clientY,
-                         origin: blockBox(block) ?? [0, 0, 0, 0], start, target: blockBox(block) ?? [0, 0, 0, 0]};
+                         origin, target: origin};
     event.currentTarget.setPointerCapture?.(event.pointerId);
     event.stopPropagation();
   };
@@ -300,94 +321,14 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
     const target = state.mode === 'move' ? shiftBox(state.origin, dx, dy, width, height)
       : resizeBox(state.origin, state.mode, dx, dy, width, height);
     state.target = target;
-    // نمایش زنده: خطوط از کادرِ لحظهٔ شروع (نه وضعیت فعلی) بازنگاشت می‌شوند.
-    setBoxes(old => ({...old, ...Object.fromEntries(Object.entries(state.start)
-      .map(([line, box]) => [Number(line), remapBox(box, state.origin, target)]))}));
+    setBlockBoxes(old => ({...old, [state.number]: target}));
   };
 
   const blockUp = () => {
     const state = blockDrag.current;
     blockDrag.current = null;
     if (!state || state.target.join() === state.origin.join()) return;
-    // موقعیت‌های مبنای محاسبه همان لحظهٔ شروع کشیدن است، نه وضعیت زندهٔ فعلی؛
-    // وگرنه چون blockMove کادرها را از قبل جابه‌جا کرده، جابه‌جایی دو بار اعمال می‌شود.
-    const moved: Record<number, number[]> = {};
-    Object.entries(state.start).forEach(([line, box]) => {
-      moved[Number(line)] = remapBox(box, state.origin, state.target);
-    });
-    setBoxes(old => ({...old, ...moved}));
-    Object.entries(moved).forEach(([line, box]) => queue(Number(line), box));
-  };
-
-  const resetAll = async () => {
-    if (!overriddenCount || saving) return;
-    setSaving(true);
-    onBusyChange?.(true);
-    try {
-      const response = await fetch(`/api/jobs/${jobId}/ocr-boxes`, {method: 'DELETE'});
-      if (!response.ok) throw new Error(await readError(response, 'بازگشت به کادرهای خودکار ناموفق بود.'));
-      pending.current = {};
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = null;
-      await fetchDoc();
-      onDirty?.(jobId, true);
-      setNote('همهٔ کادرها به حالت خودکار برگشتند؛ پیش‌نمایش بازسازی شد.');
-    } catch (error) {
-      setNote(error instanceof Error ? error.message : 'بازگشت به کادرهای خودکار ناموفق بود.');
-    } finally {
-      setSaving(false);
-      onBusyChange?.(false);
-    }
-  };
-
-  /** «پاک‌سازی مجدد این ناحیه»: فقط همان ناحیهٔ همین صفحه، با کادرهای تازه. */
-  const reclean = async () => {
-    const number = selectedBlock?.number;
-    if (number == null || rebuilding) return;
-    setRebuilding(true);
-    onBusyChange?.(true);
-    setNote(`در حال پاک‌سازی مجدد ناحیهٔ ${fa(number)}…`);
-    try {
-      const response = await fetch(`/api/jobs/${jobId}/clean`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({areas: [number]}),
-      });
-      if (!response.ok) throw new Error(await readError(response, 'پاک‌سازی مجدد ناموفق بود.'));
-      setNote(`ناحیهٔ ${fa(number)} با کادر تازه پاک‌سازی شد؛ برای نوشتن ترجمه «درج دوبارهٔ ترجمه» را بزنید.`);
-      onRebuilt?.(jobId);
-    } catch (error) {
-      setNote(error instanceof Error ? error.message : 'پاک‌سازی مجدد ناموفق بود.');
-    } finally {
-      setRebuilding(false);
-      onBusyChange?.(false);
-    }
-  };
-
-  /** «درج دوبارهٔ ترجمه»: اگر پاک‌سازی با کادر تازه هم‌خوان نبود، اول همان صفحه پاک و بعد درج می‌شود. */
-  const rerender = async () => {
-    if (rebuilding) return;
-    setRebuilding(true);
-    onBusyChange?.(true);
-    setNote('در حال درج دوبارهٔ ترجمه…');
-    try {
-      let response = await fetch(`/api/jobs/${jobId}/render`, {method: 'POST'});
-      if (!response.ok) {
-        const detail = await readError(response, 'درج ترجمه ناموفق بود.');
-        if (response.status !== 409 || !detail.includes('پاک‌سازی')) throw new Error(detail);
-        setNote('پاک‌سازی این صفحه با کادر تازه لازم است؛ در حال پاک‌سازی…');
-        const clean = await fetch(`/api/jobs/${jobId}/clean`, {method: 'POST'});
-        if (!clean.ok) throw new Error(await readError(clean, 'پاک‌سازی ناموفق بود.'));
-        response = await fetch(`/api/jobs/${jobId}/render`, {method: 'POST'});
-        if (!response.ok) throw new Error(await readError(response, 'درج ترجمه ناموفق بود.'));
-      }
-      setNote('ترجمه با کادرهای تازه درج شد.');
-      onDirty?.(jobId, false);
-      onRebuilt?.(jobId);
-    } catch (error) {
-      setNote(error instanceof Error ? error.message : 'درج ترجمه ناموفق بود.');
-    } finally {
-      setRebuilding(false);
-      onBusyChange?.(false);
-    }
+    queueBlock(state.number, state.target);
   };
 
   const position = (box: number[]) => ({
@@ -413,17 +354,11 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
                 style={position(box)} aria-label={`کادر ناحیهٔ ${fa(block.number)}`}
                 onPointerDown={event => blockDown(block, 'move', event)} onPointerMove={blockMove}
                 onPointerUp={() => window.setTimeout(blockUp, 0)} onKeyDown={onKey}>
-                <span title="کادر قرمز را بکشید تا همهٔ خطوط داخلش با همان جابه‌جایی حرکت کنند">{fa(block.number)}</span>
-                {activeBox && HANDLES.map(handle => (
-                  <span key={handle.mode} className={`ocr-box-handle ocr-box-handle-${handle.mode}`}
-                    aria-label={`دستگیرهٔ ${handle.mode}`} style={{left: `${handle.x * 100}%`, top: `${handle.y * 100}%`, cursor: handle.cursor}}
-                    onPointerDown={event => blockDown(block, handle.mode, event)} onPointerMove={blockMove}
-                    onPointerUp={() => window.setTimeout(blockUp, 0)} />
-                ))}
+                <span>{fa(block.number)}</span>
               </div>
             );
           })}
-          {!hideLines && lines.map(line => {
+          {lines.map(line => {
             const box = boxes[line.number];
             if (!box) return null;
             const activeBox = isSelected('line', line.number);
@@ -437,45 +372,67 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
               </div>
             );
           })}
+          {/* نوار داخلی کادر قرمز بالای کادرهای آبی رسم می‌شود تا وقتی یک خط آبی به لبهٔ
+              ناحیه چسبیده، باز هم گرفتن کادر قرمز با موس ممکن باشد. دستگیره‌های تغییر
+              اندازهٔ کادر قرمز هم همین‌جا و بالاتر از این نوارها می‌آیند. */}
+          {blocks.map(block => {
+            const box = blockBox(block);
+            if (!box) return null;
+            const [left, top, right, bottom] = box;
+            const spanX = percent(right - left, width);
+            const spanY = percent(bottom - top, height);
+            const gripStyle = {
+              top: {left: percent(left, width), top: percent(top, height), width: spanX, height: GRIP_PX},
+              bottom: {left: percent(left, width), top: `calc(${percent(bottom, height)} - ${GRIP_PX}px)`,
+                       width: spanX, height: GRIP_PX},
+              left: {left: percent(left, width), top: `calc(${percent(top, height)} + ${GRIP_PX}px)`,
+                     width: GRIP_PX, height: `calc(${spanY} - ${GRIP_PX * 2}px)`},
+              right: {left: `calc(${percent(right, width)} - ${GRIP_PX}px)`,
+                      top: `calc(${percent(top, height)} + ${GRIP_PX}px)`,
+                      width: GRIP_PX, height: `calc(${spanY} - ${GRIP_PX * 2}px)`},
+            } as const;
+            return (
+              <React.Fragment key={`grip-${block.number}`}>
+                {(Object.keys(gripStyle) as Array<keyof typeof gripStyle>).map(side => (
+                  <span key={side} className={`ocr-box-grip ocr-box-grip-${side}`} style={gripStyle[side]}
+                    data-block={block.number} aria-hidden="true"
+                    onPointerDown={event => blockDown(block, 'move', event)} onPointerMove={blockMove}
+                    onPointerUp={() => window.setTimeout(blockUp, 0)} />
+                ))}
+                {isSelected('block', block.number) && HANDLES.map(handle => (
+                  <span key={handle.mode} className={`ocr-box-handle ocr-box-handle-${handle.mode}`}
+                    aria-label={`دستگیرهٔ ${handle.mode}`}
+                    style={{left: percent(left + (right - left) * handle.x, width),
+                            top: percent(top + (bottom - top) * handle.y, height), cursor: handle.cursor}}
+                    onPointerDown={event => blockDown(block, handle.mode, event)} onPointerMove={blockMove}
+                    onPointerUp={() => window.setTimeout(blockUp, 0)} />
+                ))}
+              </React.Fragment>
+            );
+          })}
           {active && editBox && selectedLine && (
             <RegionEditor box={editBox} pageWidth={width} pageHeight={height} pageRef={layerRef}
               ariaLabel={`ویرایش کادر خط ${fa(selectedLine.number)}`}
               onChange={box => setBoxes(old => ({...old, [selectedLine.number]: box}))}
-              onCommit={box => queue(selectedLine.number, box)} />
+              onCommit={box => queueLine(selectedLine.number, box)} />
           )}
-          <div className="ocr-box-toolbar" role="toolbar" aria-label="ویرایش کادرهای خطوط و بالن‌ها" onPointerDown={event => event.stopPropagation()}>
-            <span>{overriddenCount ? `${fa(overriddenCount)} کادر ویرایش‌شده` : 'کادرها خودکارند'}</span>
-            <button type="button" className="ghost small" aria-pressed={hideLines} disabled={saving}
-              onClick={() => setHideLines(value => !value)}>
-              {hideLines ? 'نمایش کادرهای آبی' : 'پنهان‌کردن کادرهای آبی'}
-            </button>
-            <button type="button" className="ghost small" disabled={!overriddenCount || saving} onClick={() => void resetAll()}>
-              بازگشت همه به خودکار
-            </button>
-            {selectedLine && (
-              <>
-                <b>خط {fa(selectedLine.number)}</b>
-                <span className="ocr-box-text" title={selectedLine.text}>{selectedLine.text || '(بدون متن)'}</span>
-                {overridden[selectedLine.number] && (
-                  <button type="button" className="ghost small" disabled={saving} onClick={() => queue(selectedLine.number, null)}>
-                    بازگشت به خودکار
-                  </button>
-                )}
-              </>
-            )}
-            {selected?.kind === 'block' && <b>ناحیهٔ {fa(selected.number)}</b>}
-            {selectedBlock && (
-              <>
-                <button type="button" className="ghost small" disabled={rebuilding || saving} onClick={() => void reclean()}>
-                  پاک‌سازی مجدد این ناحیه
-                </button>
-                <button type="button" className="ocr small" disabled={rebuilding || saving} onClick={() => void rerender()}>
-                  درج دوبارهٔ ترجمه
-                </button>
-              </>
-            )}
-            {note && <span role="status">{note}</span>}
-          </div>
+          {(selectedLine || selected?.kind === 'block' || error) && (
+            <div className="ocr-box-toolbar" role="toolbar" aria-label="ویرایش کادرهای خطوط و نواحی" onPointerDown={event => event.stopPropagation()}>
+              {selectedLine && (
+                <>
+                  <b>خط {fa(selectedLine.number)}</b>
+                  <span className="ocr-box-text" title={selectedLine.text}>{selectedLine.text || '(بدون متن)'}</span>
+                  {overridden[selectedLine.number] && (
+                    <button type="button" className="ghost small" onClick={() => queueLine(selectedLine.number, null)}>
+                      بازگشت به خودکار
+                    </button>
+                  )}
+                </>
+              )}
+              {selected?.kind === 'block' && <b>ناحیهٔ {fa(selected.number)}</b>}
+              {error && <span role="alert">{error}</span>}
+            </div>
+          )}
         </div>
       )}
     </div>

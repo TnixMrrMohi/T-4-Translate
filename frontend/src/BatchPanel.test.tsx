@@ -1,7 +1,8 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import React, {useState} from 'react';
-import {BatchPanel, buildBatchText, isPlainPage, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
+import {BatchPanel, buildBatchText, isPlainPage, resolveRunTargets, saveSkippedTranslations, skippedTranslationPages, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
+import type {BatchPage} from './BatchPanel';
 import {toFaDigits} from './chapterLabel';
 
 describe('قالب متن دسته‌ای', () => {
@@ -33,6 +34,51 @@ describe('قالب متن دسته‌ای', () => {
     const emptyPageParts = splitBatchText('=== 001 | a.png ===\r\n=== 002 | b.png ===\r\n[1] متن');
     expect(emptyPageParts.get(1)).toBe('');
     expect(emptyPageParts.get(2)).toBe('[1] متن');
+  });
+});
+
+describe('انتخاب صفحه‌های اجرا', () => {
+  it('اجرای کامل با کادر ویرایش‌شده فقط همان صفحه‌ها را هدف می‌گیرد', () => {
+    expect(resolveRunTargets(['a', 'c'], 'full')).toEqual(['a', 'c']);
+    expect(resolveRunTargets(['a', 'c'], 'clean')).toEqual(['a', 'c']);
+  });
+
+  it('بدون صفحهٔ ویرایش‌شده یا در درج ترجمهٔ بعد از پاک‌سازی، همهٔ صفحه‌ها پردازش می‌شوند', () => {
+    expect(resolveRunTargets([], 'full')).toBeUndefined();
+    expect(resolveRunTargets(['a'], 'render')).toBeUndefined();
+  });
+
+  it('فهرست صریح صفحه‌ها (مثل تلاش دوباره) بر فهرست صفحه‌های ویرایش‌شده مقدم است', () => {
+    expect(resolveRunTargets(['a'], 'full', ['b'])).toEqual(['b']);
+  });
+});
+
+const pageFixture = (overrides: Partial<BatchPage>): BatchPage => ({
+  page: 1, name: 'a.png', jobId: 'a', revision: 'r1', text: '[1] X', state: 'extracted', ...overrides,
+});
+
+describe('ذخیرهٔ ترجمهٔ صفحه‌های بیرون از اجرای هدفمند', () => {
+  it('فقط صفحه‌های ویرایش‌نشده و دارای متن را انتخاب می‌کند', () => {
+    const pages = [
+      pageFixture({page: 1, jobId: 'a'}),
+      pageFixture({page: 2, jobId: 'b'}),
+      pageFixture({page: 3, jobId: 'c', text: '', noText: true}),
+    ];
+    expect(skippedTranslationPages(pages, ['b']).map(page => page.jobId)).toEqual(['a']);
+    expect(skippedTranslationPages(pages, undefined)).toEqual([]);
+  });
+
+  it('ترجمهٔ صفحهٔ ویرایش‌نشده را ذخیره می‌کند و به صفحهٔ هدف دست نمی‌زند', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      ({ok: true, status: 200, json: async () => ({translations: {1: 'x'}})}));
+    vi.stubGlobal('fetch', fetchMock);
+    const pages = [pageFixture({page: 1, jobId: 'job-a'}), pageFixture({page: 2, jobId: 'job-b'})];
+    const texts = new Map([[1, '[1] یک'], [2, '[1] دو']]);
+
+    expect(await saveSkippedTranslations(pages, ['job-b'], texts, 'replace')).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/jobs/job-a/translations');
+    vi.unstubAllGlobals();
   });
 });
 
@@ -140,6 +186,13 @@ async function openWorkspace(chapterNumber: 1 | 2 = 1) {
   fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
   fireEvent.click(await screen.findByText(`چپتر ${toFaDigits(chapterNumber)}`));
   await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن/});
+}
+
+/** رویداد pointer سازگار با jsdom؛ PointerEvent آن clientX را منتقل نمی‌کند. */
+function pointerDown(target: HTMLElement) {
+  const event = new Event('pointerdown', {bubbles: true, cancelable: true});
+  Object.assign(event, {clientX: 10, clientY: 10, pointerId: 1, isPrimary: true, button: 0});
+  act(() => {target.dispatchEvent(event);});
 }
 
 /** رفتن به یکی از هشت مرحلهٔ پروژه با ستون مراحل */
@@ -345,6 +398,120 @@ describe('ورود به مرحلهٔ ۴', () => {
     // بستن مودال با کلید Escape
     fireEvent.keyDown(window, {key: 'Escape'});
     expect(screen.queryByRole('dialog', {name: 'پیش‌نمایش پیوستهٔ کادرهای OCR فصل'})).not.toBeInTheDocument();
+  });
+
+  it('بعد از ویرایش کادر و بستن ویرایشگر، تصویرهای مرحله با نسخهٔ تازه خوانده می‌شوند', async () => {
+    const calls: {url: string; method: string; body?: any}[] = [];
+    mockProjectApi(
+      [
+        {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
+        {page: 2, name: 'page2.png', jobId: 'job-p2', revision: 'r2', text: '[1] Line 2', state: 'extracted'},
+      ],
+      '',
+      (url, init) => {
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        calls.push({url, method, body});
+        if (url.endsWith('/ocr-boxes') && method === 'GET') {
+          return {ok: true, status: 200, json: async () => ({
+            jobId: url.split('/')[3], width: 1280, height: 1730, geometryRevision: '',
+            lines: [{number: 1, block: 1, box: [10, 10, 200, 60], overridden: false, text: 'Hello'}],
+            blocks: [{number: 1, lines: [1], box: [10, 10, 200, 60], overridden: false}],
+          })};
+        }
+        if (url.endsWith('/ocr-boxes') && method === 'PUT') {
+          return {ok: true, status: 200, json: async () => ({ok: true, boxes: {1: body.lines[1]}, blockBoxes: {}})};
+        }
+        return undefined;
+      },
+    );
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
+
+    const stepImages = () => screen.getAllByRole('img')
+      .map(img => img.getAttribute('src') ?? '')
+      .filter(src => src.includes('/display/ocr'));
+    const before = stepImages();
+    expect(before).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', {name: 'بزرگ‌نمایی'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'ویرایش کادرها'}));
+
+    // یک خط را انتخاب و با کلید جهت‌نما ویرایش می‌کنیم؛ بعد بی‌درنگ مودال بسته می‌شود
+    // تا ذخیرهٔ قطعی هنگام بستن (نه debounce) آزمایش شود.
+    const line = (await screen.findAllByRole('button', {name: 'کادر خط ۱'}))[0];
+    pointerDown(line);
+    // انتخاب خط باید بنشیند؛ کلید جهت‌نما روی وضعیتِ انتخاب‌شده حساب می‌کند.
+    await waitFor(() => expect(line).toHaveAttribute('aria-pressed', 'true'));
+    fireEvent.keyDown(line, {key: 'ArrowLeft'});
+    fireEvent.click(screen.getByRole('button', {name: 'بستن ✕'}));
+
+    await waitFor(() => {
+      const puts = calls.filter(call => call.method === 'PUT' && call.url.endsWith('/ocr-boxes'));
+      expect(puts).toHaveLength(1);
+      expect(puts[0].body.lines['1']).toEqual([9, 10, 199, 60]);
+    });
+    // با بسته‌شدن، نسخهٔ پیش‌نمایش عوض می‌شود و تصویرهای مرحله دوباره خوانده می‌شوند.
+    await waitFor(() => expect(stepImages()[0]).not.toBe(before[0]));
+    expect(stepImages()).toHaveLength(2);
+  });
+
+  it('با «پایان ویرایش کادرها» همان مودال بزرگ‌نمایی تصویرها را با نسخهٔ تازه می‌خواند', async () => {
+    const calls: {url: string; method: string; body?: any}[] = [];
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'}],
+      '',
+      (url, init) => {
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        calls.push({url, method, body});
+        if (url.endsWith('/ocr-boxes') && method === 'GET') {
+          return {ok: true, status: 200, json: async () => ({
+            jobId: 'job-p1', width: 1280, height: 1730, geometryRevision: '',
+            lines: [{number: 1, block: 1, box: [10, 10, 200, 60], overridden: false, text: 'Hello'}],
+            blocks: [{number: 1, lines: [1], box: [10, 10, 200, 60], overridden: false}],
+          })};
+        }
+        if (url.endsWith('/ocr-boxes') && method === 'PUT') {
+          return {ok: true, status: 200, json: async () => ({ok: true, boxes: {1: body.lines[1]}, blockBoxes: {}})};
+        }
+        return undefined;
+      },
+    );
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
+    fireEvent.click(screen.getByRole('button', {name: 'بزرگ‌نمایی'}));
+
+    const dialog = await screen.findByRole('dialog', {name: 'پیش‌نمایش پیوستهٔ کادرهای OCR فصل'});
+    const modalImages = () => within(dialog).getAllByRole('img')
+      .map(img => img.getAttribute('src') ?? '')
+      .filter(src => src.includes('/display/ocr'));
+    const before = modalImages();
+    expect(before).toHaveLength(1);
+
+    fireEvent.click(await screen.findByRole('button', {name: 'ویرایش کادرها'}));
+    const line = await screen.findByRole('button', {name: 'کادر خط ۱'});
+    pointerDown(line);
+    await waitFor(() => expect(line).toHaveAttribute('aria-pressed', 'true'));
+    fireEvent.keyDown(line, {key: 'ArrowLeft'});
+
+    // بدون بستن مودال، پایان ویرایش باید ذخیره کند و تصویر همان مودال را تازه بخواند.
+    fireEvent.click(screen.getByRole('button', {name: 'پایان ویرایش کادرها'}));
+
+    await waitFor(() => {
+      const puts = calls.filter(call => call.method === 'PUT' && call.url.endsWith('/ocr-boxes'));
+      expect(puts).toHaveLength(1);
+      expect(puts[0].body.lines['1']).toEqual([9, 10, 199, 60]);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', {name: 'ویرایش کادرها'})).toBeInTheDocument();
+      expect(modalImages()[0]).not.toBe(before[0]);
+    });
+    expect(screen.getByRole('dialog', {name: 'پیش‌نمایش پیوستهٔ کادرهای OCR فصل'})).toBeInTheDocument();
   });
 
   it('در مرحلهٔ ۲ تنظیمات واترمارک و متن‌های کج با کلیک عوض شده و درخواست مناسب ارسال می‌شود', async () => {

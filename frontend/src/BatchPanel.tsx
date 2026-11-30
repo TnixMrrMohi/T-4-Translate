@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ChapterPage} from './ChapterPage';
 import {ChapterCreateModal} from './ChapterCreateModal';
 import {ManualCleanOverlay, SelectionInfo} from './ManualCleanOverlay';
@@ -79,6 +79,67 @@ export function buildBatchText(pages: BatchPage[]): string {
 }
 
 /** متن ترجمه‌شده را بر اساس تیتر صفحه‌ها (=== 001 | name ===) تکه می‌کند. */
+/** صفحه‌هایی که یک اجرا پردازش می‌کند.
+ *
+ * فهرست صریح (`only`، مثل «تلاش دوباره») همیشه ملاک است. در اجرای کامل، اگر صفحه‌ای
+ * کادر ویرایش‌شده داشته باشد فقط همان صفحه‌ها بازسازی می‌شوند؛ درج ترجمه (`render`)
+ * چون معمولاً بعد از پاک‌سازی همهٔ صفحه‌هاست، این محدودسازی را نمی‌گیرد.
+ */
+export function resolveRunTargets(
+  dirtyIds: string[], phase: 'clean' | 'render' | 'full', only?: string[],
+): string[] | undefined {
+  if (only) return only;
+  return dirtyIds.length && phase !== 'render' ? dirtyIds : undefined;
+}
+
+/** ترجمهٔ یک صفحه را با نسخهٔ منبعش می‌فرستد؛ اگر OCR عوض شده باشد نسخهٔ تازه می‌گیرد. */
+async function savePageTranslation(page: BatchPage, text: string, promo: string): Promise<any> {
+  const send = async (rev: string) => {
+    const res = await call(`/api/jobs/${page.jobId}/translations`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({sourceRevision: rev, text, promo}),
+    }, 'ذخیرهٔ ترجمه');
+    return await res.json().catch(() => ({}));
+  };
+  try {
+    return await send(page.revision);
+  } catch (saveErr) {
+    if (saveErr instanceof HttpError && saveErr.status === 409 && saveErr.message.includes('OCR')) {
+      const res = await call(`/api/jobs/${page.jobId}/translation-source?promo=${promo}`, undefined, 'منبع ترجمه');
+      const freshSource = await res.json();
+      const result = await send(freshSource.revision);
+      page.revision = freshSource.revision;
+      return result;
+    }
+    throw saveErr;
+  }
+}
+
+/** صفحه‌هایی که کادرشان عوض نشده: ترجمهشان ذخیره می‌شود ولی پاک‌سازی/درج نمی‌شوند. */
+export function skippedTranslationPages(pages: BatchPage[], targetIds?: string[]): BatchPage[] {
+  if (!targetIds) return [];
+  return pages.filter(page => !targetIds.includes(page.jobId) && !isPlainPage(page));
+}
+
+/** ذخیرهٔ ترجمهٔ صفحه‌های بیرون از اجرای هدفمند؛ وگرنه متنشان بی‌صدا از دست می‌رود. */
+export async function saveSkippedTranslations(
+  pages: BatchPage[], targetIds: string[] | undefined, texts: Map<number, string>, promo: string,
+): Promise<number> {
+  let saved = 0;
+  for (const page of skippedTranslationPages(pages, targetIds)) {
+    const text = texts.get(page.page);
+    if (!text || !text.trim()) continue;
+    try {
+      await savePageTranslation(page, text, promo);
+      saved += 1;
+    } catch {
+      // صفحهٔ بیرون از هدف نباید اجرای هدفمند را متوقف کند.
+    }
+  }
+  return saved;
+}
+
 export function splitBatchText(text: string): Map<number, string> {
   const result = new Map<number, string[]>();
   let current: number | null = null;
@@ -327,6 +388,7 @@ function BatchOcrModal({
   onPageCleaned,
   onCleanDone,
   onGeometryDirty,
+  onImagesRefresh,
 }: {
   open: boolean;
   onClose: () => void;
@@ -338,11 +400,14 @@ function BatchOcrModal({
   onCleanDone?: () => void;
   /** کادرهای یک صفحه دستی عوض شد (dirty) یا آن صفحه با کادر تازه بازسازی شد. */
   onGeometryDirty?: (jobId: string, dirty: boolean) => void;
+  /** نسخهٔ نمایش تصویرها را عوض می‌کند تا تصویرهای همین مودال با کادر تازه خوانده شوند. */
+  onImagesRefresh?: () => void;
 }) {
   const [zoom, setZoom] = useState(0.4);
   const [fit, setFit] = useState(false);
   // ویرایش دستی کادرهای آبی (خط) و قرمز (بالن) روی تصویر بدون کادر.
   const [boxEditing, setBoxEditing] = useState(false);
+  const [boxFinishing, setBoxFinishing] = useState(false);
   const [modalTool, setModalTool] = useState<'brush' | 'box' | 'patch' | 'text' | 'none'>('none');
   const [modalBrushSize, setModalBrushSize] = useState(35);
   const [modalSelection, setModalSelection] = useState<SelectionInfo | null>(null);
@@ -370,11 +435,54 @@ function BatchOcrModal({
     }
   }, [open]);
 
+  // توابع «ذخیرهٔ فوری» هر ویرایشگر کادر؛ بستن مودال تا پایان نوشتن همه صبر می‌کند.
+  const flushes = useRef(new Set<() => Promise<void>>());
+  const registerFlush = useCallback((flush: () => Promise<void>) => {
+    flushes.current.add(flush);
+    return () => {flushes.current.delete(flush);};
+  }, []);
+
   const handleModalClose = () => {
     setModalSelection(null);
     setModalClearSignal(c => c + 1);
     setModalTool('none');
-    onClose();
+    // کادرهای ذخیره‌نشده پیش از بستن نوشته می‌شوند تا تصویرهای مرحله قطعاً با کادر
+    // تازه و نسخهٔ تازه خوانده شوند (بدون تکیه بر تأخیر زمانی).
+    const pending = [...flushes.current].map(flush => flush());
+    flushes.current.clear();
+    if (!pending.length) {
+      onClose();
+      return;
+    }
+    setModalStatus('در حال ذخیرهٔ کادرها…');
+    void Promise.allSettled(pending).then(() => {
+      setModalStatus('');
+      onClose();
+    });
+  };
+
+  /** پایان ویرایش کادرها: اول کادرهای ذخیره‌نشده نوشته می‌شوند، بعد ویرایشگر بسته و
+   * تصویرهای همین مودال با نسخهٔ تازه خوانده می‌شوند؛ وگرنه پیش‌نمایشِ کش‌شدهٔ قبلی
+   * تا بسته‌شدن مودال دیده می‌شد و کاربر باید همین مسیر را تکرار می‌کرد. */
+  const handleBoxEditingToggle = () => {
+    if (!boxEditing) {
+      setBoxEditing(true);
+      return;
+    }
+    const pending = [...flushes.current].map(flush => flush());
+    if (!pending.length) {
+      setBoxEditing(false);
+      onImagesRefresh?.();
+      return;
+    }
+    setBoxFinishing(true);
+    setModalStatus('در حال ذخیرهٔ کادرها…');
+    void Promise.allSettled(pending).then(() => {
+      setBoxFinishing(false);
+      setModalStatus('');
+      setBoxEditing(false);
+      onImagesRefresh?.();
+    });
   };
 
   const handleModalApplyText = async () => {
@@ -729,21 +837,13 @@ function BatchOcrModal({
           <button type="button" onClick={zoomIn} disabled={zoom >= LAST_ZOOM - 1e-9} aria-label="بزرگ‌تر">+</button>
           {kind === 'ocr' && (
             <button type="button" className={boxEditing ? 'ocr' : 'ghost'} aria-pressed={boxEditing}
-              onClick={() => setBoxEditing(value => !value)}>
-              {boxEditing ? 'پایان ویرایش کادرهای خطوط' : 'ویرایش کادرهای خطوط و بالن‌ها'}
+              disabled={boxFinishing} onClick={handleBoxEditingToggle}>
+              {boxEditing ? 'پایان ویرایش کادرها' : 'ویرایش کادرها'}
             </button>
           )}
           <button type="button" ref={closeRef} onClick={handleModalClose}>بستن ✕</button>
         </span>
       </div>
-      {kind === 'ocr' && boxEditing && (
-        <p className="modal-hint" role="status">
-          کادر آبی (یک خط) را با دستگیره‌هایش جابه‌جا یا بزرگ/کوچک کنید. کادر قرمز را بکشید تا همهٔ خطوط داخلش با همان جابه‌جایی حرکت کنند. کلیدهای جهت‌نما هم همین کار را می‌کنند (Shift: ۱۰ پیکسل). ذخیرهٔ کادر ترجمه را کهنه نمی‌کند؛ «پاک‌سازی مجدد این ناحیه» و «درج دوبارهٔ ترجمه» فقط با کلیک شما اجرا می‌شوند.
-        </p>
-      )}
-      <p className="modal-hint" aria-live="polite">
-        {`${Math.round(zoom * 100)}٪ — پله‌های زوم: ۲۰٪ تا ۵۰٪ (ده‌تایی) و سپس ۵۰٪ تا ۲۰۰٪ (پنجاه‌تایی)`}
-      </p>
       <div className="modal-stage" ref={stageRef} style={{display: 'block', overflowY: 'auto', maxHeight: 'calc(100vh - 100px)'}}>
         <div
           style={{
@@ -782,9 +882,7 @@ function BatchOcrModal({
                   imageSrc={`/api/jobs/${p.jobId}/display/source?width=1200&v=${chapterVersion}`}
                   imageAlt={`صفحهٔ ${p.page}: ${p.name}`}
                   onDirty={onGeometryDirty}
-                  onRebuilt={() => {
-                    if (onCleanDone) onCleanDone();
-                  }}
+                  onFlushReady={registerFlush}
                 />
               ) : (
                 <>
@@ -1257,6 +1355,12 @@ export function BatchPanel({
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   // صفحه‌هایی که کادرهای خط/بالن‌شان دستی ویرایش شده و هنوز با کادر تازه پاک‌سازی/درج نشده‌اند.
   const [geometryDirty, setGeometryDirty] = useState<Record<string, boolean>>({});
+  // همان وضعیت به‌صورت ref: لحظهٔ بستن مودال، پیش از رندر بعدی هم قابل خواندن است.
+  const geometryDirtyRef = useRef<Record<string, boolean>>({});
+  const markGeometry = useCallback((jobId: string, dirty: boolean) => {
+    geometryDirtyRef.current = {...geometryDirtyRef.current, [jobId]: dirty};
+    setGeometryDirty(prev => ({...prev, [jobId]: dirty}));
+  }, []);
   const [previewModalKind, setPreviewModalKind] = useState<'ocr' | 'clean' | 'render'>('ocr');
   const [manualTool, setManualTool] = useState<'brush' | 'box' | 'patch' | 'text' | 'none'>('none');
   const [brushSize, setBrushSize] = useState(35);
@@ -2125,12 +2229,15 @@ export function BatchPanel({
     if (busy || !pages.length) return;
     setMessage('');
     const dirtyIds = Object.keys(geometryDirty).filter(id => geometryDirty[id]);
-    const targetIds = (!only && dirtyIds.length && phase !== 'render') ? dirtyIds : only;
+    const targetIds = resolveRunTargets(dirtyIds, phase, only);
     const targets = pages.filter(page => !targetIds || targetIds.includes(page.jobId));
     const parts = splitBatchText(translated);
     cancel.current = false;
     setCancelPending(false);
     setBusy('apply');
+    // صفحه‌هایی که ویرایش کادر ندارند از پاک‌سازی/درج همین اجرا جا می‌مانند، ولی ترجمه‌ای
+    // که کاربر در همین مرحله چسبانده باید ذخیره شود؛ وگرنه با یک اجرای هدفمند از دست می‌رود.
+    await saveSkippedTranslations(pages, targetIds, parts, promoAction);
     let ok = 0;
     let bad = 0;
     const phaseTitle = phase === 'clean' ? 'پاک‌سازی' : phase === 'render' ? 'درج ترجمه' : 'پاک‌سازی و درج ترجمه';
@@ -2175,28 +2282,7 @@ export function BatchPanel({
           detail: saveMsg,
         });
 
-        const saveTranslations = async (rev: string) => {
-          const res = await call(`/api/jobs/${page.jobId}/translations`, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({sourceRevision: rev, text, promo: promoAction}),
-          }, 'ذخیرهٔ ترجمه');
-          return await res.json().catch(() => ({}));
-        };
-
-        let saveResult: any = {};
-        try {
-          saveResult = await saveTranslations(page.revision);
-        } catch (saveErr) {
-          if (saveErr instanceof HttpError && saveErr.status === 409 && saveErr.message.includes('OCR')) {
-            const res = await call(`/api/jobs/${page.jobId}/translation-source?promo=${promoAction}`, undefined, 'منبع ترجمه');
-            const freshSource = await res.json();
-            saveResult = await saveTranslations(freshSource.revision);
-            page.revision = freshSource.revision;
-          } else {
-            throw saveErr;
-          }
-        }
+        const saveResult = await savePageTranslation(page, text, promoAction);
 
         // اگر کاربر تمام شماره‌های این صفحه را خالی گذاشته باشد (مثلاً همه تابلو یا پلیس بوده و معنی داده نشده):
         const hasTranslations = Object.keys(saveResult?.translations || {}).length > 0;
@@ -2262,7 +2348,7 @@ export function BatchPanel({
           }
         }
         update(index, {state: 'done', error: undefined});
-        setGeometryDirty(prev => ({...prev, [page.jobId]: false}));
+        markGeometry(page.jobId, false);
         ok += 1;
       } catch (error) {
         update(index, {state: 'failed', error: error instanceof Error ? error.message : 'خطا'});
@@ -3765,15 +3851,6 @@ export function BatchPanel({
               >
                 → بازگشت به مرحله ۲ (افزودن چپتر)
               </button>
-              {activeChapterId && (
-                <button
-                  type="button"
-                  className="batch-btn-compact primary"
-                  onClick={() => void enterStep4(activeChapterId)}
-                >
-                  ورود به مرحله ۴: استخراج متن ←
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -4672,7 +4749,14 @@ export function BatchPanel({
 
       <BatchOcrModal
         open={previewModalOpen}
-        onClose={() => setPreviewModalOpen(false)}
+        onClose={() => {
+          setPreviewModalOpen(false);
+          // مودال پیش از بستن، کادرهای ذخیره‌نشده را نوشته است؛ پس با نسخهٔ تازه
+          // تصویرهای مرحله با همین کادرها دوباره خوانده می‌شوند.
+          if (Object.values(geometryDirtyRef.current).some(Boolean)) {
+            setChapterVersion(Date.now());
+          }
+        }}
         pages={pages}
         chapterVersion={chapterVersion}
         kind={previewModalKind}
@@ -4681,7 +4765,8 @@ export function BatchPanel({
           setPages(prev => prev.map(p => (p.jobId === jobId ? {...p, manualCleaned: true, noText: false} : p)));
         }}
         onCleanDone={() => setChapterVersion(Date.now())}
-        onGeometryDirty={(jobId, dirty) => setGeometryDirty(prev => ({...prev, [jobId]: dirty}))}
+        onGeometryDirty={markGeometry}
+        onImagesRefresh={() => setChapterVersion(Date.now())}
       />
 
       {filterModalOpen && (

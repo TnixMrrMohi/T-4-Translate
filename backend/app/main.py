@@ -855,9 +855,10 @@ class AreaBoxInput(BaseModel):
 
 
 class OcrBoxesInput(BaseModel):
-    """کادر دستی خطوط OCR؛ None یعنی همان خط به کادر خودکار برگردد."""
+    """کادر دستی خطوط و بلوک‌ها؛ None یعنی همان مورد به کادر خودکار برگردد."""
 
     lines: dict[int, list[int] | None] = Field(default_factory=dict, max_length=ocr_geometry.MAX_LINES)
+    blocks: dict[int, list[int] | None] = Field(default_factory=dict, max_length=ocr_geometry.MAX_LINES)
 
 
 class CleanInput(BaseModel):
@@ -1460,9 +1461,10 @@ def ocr_boxes(job_id: str) -> dict:
         })
     state = get_job(job_id)
     moved = ocr_geometry.block_boxes(lines, block_list, boxes)
+    manual_blocks = _area_boxes(job_id)
     block_items = [{"number": item["number"], "lines": list(item.get("lines") or []),
                     "box": item.get("bbox"), "cleanBox": item.get("area") or item.get("bbox"),
-                    "overridden": item["number"] in moved}
+                    "overridden": item["number"] in moved or item["number"] in manual_blocks}
                    for item in effective]
     return {"jobId": job_id, "width": int(state.get("width") or 0),
             "height": int(state.get("height") or 0),
@@ -1472,7 +1474,7 @@ def ocr_boxes(job_id: str) -> dict:
 
 @app.put("/api/jobs/{job_id}/ocr-boxes")
 def save_ocr_boxes(job_id: str, payload: OcrBoxesInput) -> dict:
-    """چند کادر خط را یک‌جا ذخیره می‌کند؛ None یعنی همان خط خودکار شود."""
+    """کادرهای خط و بلوک را یک‌جا ذخیره می‌کند؛ None یعنی همان مورد خودکار شود."""
     get_job(job_id)
     source = get_ocr(job_id)
     lines = source.get("lines") or []
@@ -1480,6 +1482,7 @@ def save_ocr_boxes(job_id: str, payload: OcrBoxesInput) -> dict:
     state = get_job(job_id)
     width, height = int(state.get("width") or 0), int(state.get("height") or 0)
     boxes = ocr_geometry.read(workspace, width, height)
+    manual_blocks = _area_boxes(job_id)
     for number, value in payload.lines.items():
         if number < 1 or number > len(lines):
             raise HTTPException(400, f"خط {number} در این کار وجود ندارد.")
@@ -1490,13 +1493,32 @@ def save_ocr_boxes(job_id: str, payload: OcrBoxesInput) -> dict:
         if box is None:
             raise HTTPException(400, "کادر خط معتبر نیست (حداقل ۸×۸ پیکسل).")
         boxes[number] = box
+    if payload.blocks:
+        try:
+            block_list = saved_translation_blocks(job_id, lines, read_translation(job_id))
+        except HTTPException:
+            block_list = translation_blocks(job_id, lines)
+        known_blocks = {int(item["number"]) for item in block_list}
+        for number, value in payload.blocks.items():
+            if number not in known_blocks:
+                raise HTTPException(400, f"ناحیهٔ {number} در این کار وجود ندارد.")
+            if value is None:
+                manual_blocks.pop(number, None)
+                continue
+            box = ocr_geometry.sanitize(value, width, height)
+            if box is None:
+                raise HTTPException(400, "کادر ناحیه معتبر نیست (حداقل ۸×۸ پیکسل).")
+            manual_blocks[number] = box
     boxes = ocr_geometry.write(workspace, boxes)
+    if payload.blocks:
+        manual_blocks = area_overrides.write(workspace, manual_blocks)
     # کادر نو روی پیش‌نمایش‌ها و تصویر پاک‌شده اثر دارد، نه روی OCR یا ترجمه.
     _drop_area_preview_cache(workspace)
     _drop_render(workspace)
-    diagnostics.log_event("ocr.geometry.saved", jobId=job_id, count=len(boxes))
+    diagnostics.log_event("ocr.geometry.saved", jobId=job_id, count=len(boxes), blockCount=len(manual_blocks))
     return {"ok": True, "jobId": job_id,
             "boxes": {str(key): value for key, value in boxes.items()},
+            "blockBoxes": {str(key): value for key, value in manual_blocks.items()},
             "geometryRevision": ocr_geometry.digest(workspace)}
 
 

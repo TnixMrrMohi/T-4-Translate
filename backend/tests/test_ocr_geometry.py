@@ -142,6 +142,33 @@ def test_api_rejects_unknown_lines_and_invalid_boxes(tmp_path, monkeypatch):
         assert client.get('/api/jobs/nope/ocr-boxes').status_code == 404
 
 
+def test_block_override_moves_the_red_box_without_moving_lines_or_staling_translation(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        job = _prepare(client)
+        revision = client.get(f'/api/jobs/{job}/translation-source').json()['revision']
+        before = client.get(f'/api/jobs/{job}/ocr-boxes').json()
+        line_box = before['lines'][0]['box']
+
+        saved = client.put(f'/api/jobs/{job}/ocr-boxes', json={'blocks': {'1': [20, 20, 100, 90]}})
+        assert saved.status_code == 200
+        assert saved.json()['blockBoxes'] == {'1': [20, 20, 100, 90]}
+
+        after = client.get(f'/api/jobs/{job}/ocr-boxes').json()
+        assert after['lines'][0]['box'] == line_box
+        assert after['lines'][0]['overridden'] is False
+        assert after['blocks'][0]['box'] == [20, 20, 100, 90]
+        assert after['blocks'][0]['overridden'] is True
+        assert client.get(f'/api/jobs/{job}/translation-source').json()['revision'] == revision
+
+        reset = client.put(f'/api/jobs/{job}/ocr-boxes', json={'blocks': {'1': None}})
+        assert reset.status_code == 200
+        assert client.get(f'/api/jobs/{job}/ocr-boxes').json()['blocks'][0]['box'] == line_box
+
+        assert client.put(f'/api/jobs/{job}/ocr-boxes', json={'blocks': {'99': BOX}}).status_code == 400
+        assert client.put(f'/api/jobs/{job}/ocr-boxes',
+                          json={'blocks': {'1': [10, 10, 14, 14]}}).status_code == 400
+
+
 def test_override_keeps_ocr_revision_and_bubble_cache(tmp_path, monkeypatch):
     with _client(tmp_path, monkeypatch) as client:
         job = _prepare(client)

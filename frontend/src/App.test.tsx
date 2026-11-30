@@ -852,7 +852,7 @@ describe('بزرگ‌نمایی تصویر صفحه', () => {
     }
     expect(screen.getByText('200٪')).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'بزرگ‌تر'})).toBeDisabled();
-    expect(screen.getByText(/بالاترین پله \(۲۰۰٪\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/بالاترین پله|پله‌های زوم/)).not.toBeInTheDocument();
   });
 
   it('مودال بیرون از ستون چسبان باز می‌شود تا بندانگشتی روی آن نیفتد', async () => {
