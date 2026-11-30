@@ -232,6 +232,8 @@ describe('ورود به مرحلهٔ ۴', () => {
     await openWorkspace();
     const extractBtn = screen.getByRole('button', {name: '🚀 آغاز پردازش'});
     expect(extractBtn).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: '→ بازگشت به مرحله ۳'})).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: '💾 ذخیره کار'})).toBeInTheDocument();
 
     fireEvent.click(extractBtn);
     const stopBtn = await screen.findByRole('button', {name: 'لغو پردازش'});
@@ -239,6 +241,10 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     const progressBar = await screen.findByRole('progressbar', {name: 'پیشرفت استخراج متن'});
     expect(progressBar).toBeInTheDocument();
+
+    // در حین پردازش دکمه‌های بازگشت به مرحله ۳ و ذخیره کار پنهان می‌مانند
+    expect(screen.queryByRole('button', {name: '→ بازگشت به مرحله ۳'})).toBeNull();
+    expect(screen.queryByRole('button', {name: '💾 ذخیره کار'})).toBeNull();
 
     fireEvent.click(stopBtn);
     expect(screen.getByText('در حال لغو…')).toBeInTheDocument();
@@ -377,9 +383,13 @@ describe('ورود به مرحلهٔ ۴', () => {
     await openWorkspace();
     gotoBatchStep(5, 'ترجمهٔ فارسی');
 
-    // وجود هر دو تنظیم
-    expect(screen.getByRole('group', {name: 'رفتار متن تبلیغاتی'})).toBeInTheDocument();
-    expect(screen.getByRole('group', {name: 'فیلتر متن‌های مایل و کج'})).toBeInTheDocument();
+    // این تنظیمات صفحه را شلوغ نمی‌کنند و فقط داخل مودال «تنظیمات» هستند
+    expect(screen.queryByRole('group', {name: 'رفتار متن تبلیغاتی'})).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: /تنظیمات/}));
+
+    const settingsDialog = await screen.findByRole('dialog', {name: 'تنظیمات ترجمه'});
+    expect(within(settingsDialog).getByRole('group', {name: 'رفتار متن تبلیغاتی'})).toBeInTheDocument();
+    expect(within(settingsDialog).getByRole('group', {name: 'فیلتر متن‌های مایل و کج'})).toBeInTheDocument();
 
     // کلیک روی «حذف کامل» واترمارک
     const removePromoBtn = screen.getByRole('button', {name: 'حذف کامل'});
@@ -592,6 +602,9 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     render(<WizardHarness onClose={() => {}} prompt="FALLBACK_PROMPT" />);
     await openWorkspace();
     gotoBatchStep(5, 'ترجمهٔ فارسی');
+
+    fireEvent.click(await screen.findByRole('button', {name: /تنظیمات/}));
+    expect(await screen.findByRole('dialog', {name: 'تنظیمات ترجمه'})).toBeInTheDocument();
 
     const promptBtn = await screen.findByRole('button', {name: /قالب پرامپت/i});
     expect(promptBtn).toBeInTheDocument();

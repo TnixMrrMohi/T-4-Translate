@@ -864,6 +864,7 @@ export function BatchPanel({
     return [];
   });
   const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [filterSearch, setFilterSearch] = useState('');
   const [newFilterWord, setNewFilterWord] = useState('');
   const [selectedFilterIds, setSelectedFilterIds] = useState<string[]>([]);
@@ -3754,7 +3755,7 @@ export function BatchPanel({
                   {saveStatus === 'saved' && (
                     <span style={{fontSize: '0.78rem', color: '#34d399'}}>ذخیره شد ✓</span>
                   )}
-                  {!existingExtract && (
+                  {!existingExtract && busy === null && (
                     <button
                       type="button"
                       className="batch-btn-compact ghost"
@@ -3865,6 +3866,7 @@ export function BatchPanel({
               )}
 
               {/* نوار ناوبری پایین مرحله ۴: بازگشت سمت راست، مرحلهٔ بعد سمت چپ */}
+              {busy === null && (
               <div className="batch-wizard-nav-row" style={{marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px'}}>
                 <button
                   type="button"
@@ -3885,6 +3887,7 @@ export function BatchPanel({
                   </button>
                 )}
               </div>
+              )}
             </>
           )}
 
@@ -3893,8 +3896,55 @@ export function BatchPanel({
               <div className="step2-header-row">
                 <h2 className="wizard-title" style={{margin: 0}}>مرحله ۵: ترجمهٔ فارسی</h2>
 
-                {/* ردیف دوتایی تنظیمات: مدیریت واترمارک و فیلتر جلوه‌های صوتی مایل */}
-                <div className="batch-settings-grid is-inline">
+                <div style={{display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap'}}>
+                  <button
+                    type="button"
+                    className="filter-words-btn"
+                    onClick={() => setSettingsModalOpen(true)}
+                    title="تنظیمات واترمارک، متن‌های کج، مدیریت کلمات و قالب پرامپت"
+                  >
+                    <span className="filter-words-icon">⚙️</span>
+                    <span>تنظیمات</span>
+                  </button>
+                  <button
+                      type="button"
+                      className="filter-words-btn"
+                      style={{background: 'rgba(0, 255, 204, 0.12)', borderColor: '#00ffcc'}}
+                      onClick={() => void handleExplicitSave()}
+                      disabled={Boolean(busy)}
+                      title="ذخیره متن ترجمه‌شده، متن انگلیسی و کادربندی‌ها روی دیسک"
+                    >
+                      <span className="filter-words-icon">💾</span>
+                      <span>{saveStatus === 'saving' ? 'در حال ذخیره…' : saveStatus === 'saved' ? 'ذخیره شد ✓' : 'ذخیره کار'}</span>
+                    </button>
+                </div>
+              </div>
+
+              {settingsModalOpen && (
+                <div className="filter-modal-backdrop" onClick={() => setSettingsModalOpen(false)}>
+                  <div
+                    className="filter-modal settings-modal"
+                    onClick={event => event.stopPropagation()}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="تنظیمات ترجمه"
+                  >
+                    <div className="filter-modal-header">
+                      <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
+                        <span style={{fontSize: '1.2rem'}}>⚙️</span>
+                        <h3 style={{margin: 0, fontSize: '1.05rem', color: '#00ffcc'}}>تنظیمات ترجمه</h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-button close"
+                        onClick={() => setSettingsModalOpen(false)}
+                        aria-label="بستن"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <div className="batch-settings-grid" style={{marginTop: '12px'}}>
                   {/* اعلام و تنظیم رفتار متن تبلیغاتی؛ همراه شماره‌گذاری انجام می‌شود */}
                   <div className="promo-setting" role="group" aria-label="رفتار متن تبلیغاتی">
                     <div className="promo-setting-header">
@@ -3967,7 +4017,10 @@ export function BatchPanel({
                     <button
                       type="button"
                       className="filter-words-btn"
-                      onClick={() => setFilterModalOpen(true)}
+                      onClick={() => {
+                        setSettingsModalOpen(false);
+                        setFilterModalOpen(true);
+                      }}
                       title="مدیریت کلمات و عبارات فیلترشده در استخراج انگلیسی"
                     >
                       <span className="filter-words-icon">⚙️</span>
@@ -3980,6 +4033,7 @@ export function BatchPanel({
                       onClick={() => {
                         setPromptDraft(customPrompt);
                         setPromptSaveStatus('');
+                        setSettingsModalOpen(false);
                         setPromptModalOpen(true);
                       }}
                       title="مدیریت و شخصی‌سازی قالب پرامپت ترجمه هوش مصنوعی"
@@ -3988,20 +4042,18 @@ export function BatchPanel({
                       <span>قالب پرامپت</span>
                     </button>
 
-                    <button
-                      type="button"
-                      className="filter-words-btn"
-                      style={{background: 'rgba(0, 255, 204, 0.12)', borderColor: '#00ffcc'}}
-                      onClick={() => void handleExplicitSave()}
-                      disabled={Boolean(busy)}
-                      title="ذخیره متن ترجمه‌شده، متن انگلیسی و کادربندی‌ها روی دیسک"
-                    >
-                      <span className="filter-words-icon">💾</span>
-                      <span>{saveStatus === 'saving' ? 'در حال ذخیره…' : saveStatus === 'saved' ? 'ذخیره شد ✓' : 'ذخیره کار'}</span>
-                    </button>
+                    
+                  </div>
+                    </div>
+
+                    <div className="filter-modal-footer">
+                      <button type="button" className="ghost small" onClick={() => setSettingsModalOpen(false)}>
+                        بستن پنجره
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               {pages.length > 0 && (
                 <div className="step2-split-container">
