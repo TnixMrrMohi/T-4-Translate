@@ -180,6 +180,23 @@ describe('ورود به مرحلهٔ ۴', () => {
     expect(screen.queryByRole('heading', {name: /مرحله ۴: استخراج متن/})).toBeNull();
   });
 
+  it('چپتر با صفحات استخراجشدهٔ قبلی ولی پوشهٔ تصاویر خالی هم مرحلهٔ ۴ را باز نمی‌کند', async () => {
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job_1', revision: 'r1', text: '[1] متن قدیمی', state: 'extracted'}],
+      '',
+      url => (url === '/api/projects/scan-folder' ? {ok: true, status: 200, json: async () => ({files: []})} : undefined),
+    );
+    render(<WizardHarness onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
+    fireEvent.click((await screen.findAllByRole('button', {name: 'ورود ↗'}))[0]);
+
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/هیچ تصویری ندارد/);
+    expect(screen.getByRole('heading', {name: /مرحله ۳: انتخاب چپتر/})).toBeInTheDocument();
+    expect(screen.queryByText(/انتخاب فولدر یا رها کردن تصاویر/i)).toBeNull();
+  });
+
   it('در کارت دکمهٔ ریست داخلی وجود ندارد و سیگنال ریست از هدر پذیرفته می‌شود', async () => {
     let resetDone = false;
     mockProjectApi();

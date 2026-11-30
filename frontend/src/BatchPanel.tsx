@@ -1179,8 +1179,8 @@ export function BatchPanel({
     };
   }, [activeProjectId]);
 
-  // مرحلهٔ ۴ فقط با چپتری باز می‌شود که تصویر (یا استخراج قبلی) داشته باشد؛
-  // وگرنه با پیام خطا به مرحلهٔ ۳ برمی‌گردیم تا چپتر دیگری انتخاب شود.
+  // مرحلهٔ ۴ فقط با چپتری باز می‌شود که تصویر داشته باشد؛ حتی استخراج قبلی هم
+  // بدون تصویر کافی نیست و کاربر با پیام خطا به مرحلهٔ ۳ برمی‌گردد.
   useEffect(() => {
     if (prepStep !== 4 || busy || chapterFilesLoading) return;
     if (!activeChapterId) {
@@ -1188,11 +1188,11 @@ export function BatchPanel({
       setPrepStep(3);
       return;
     }
-    if (folderFiles.length === 0 && pages.length === 0) {
+    if (folderFiles.length === 0) {
       showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
       setPrepStep(3);
     }
-  }, [prepStep, busy, chapterFilesLoading, folderFiles.length, pages.length, activeChapterId]);
+  }, [prepStep, busy, chapterFilesLoading, folderFiles.length, activeChapterId]);
 
   // ذخیرهٔ خودکار وضعیت روی دیسک در پروژهٔ فعال
   useEffect(() => {
@@ -2916,7 +2916,6 @@ export function BatchPanel({
                           {isSelected && <span style={{color: '#00ffcc', fontWeight: 'bold'}}>• فعال ★</span>}
                         </div>
                         <div style={{marginTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
-                          <span style={{fontSize: '0.72rem', color: '#94a3b8'}}>برای مشاهده مشخصات کلیک کنید</span>
                           <button
                             type="button"
                             className="batch-btn-compact primary"
@@ -3825,97 +3824,6 @@ export function BatchPanel({
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
-
-              {/* در صورتی که پوشه چپتر فایلی نداشت یا کاربر خواست دستی اضافه کند */}
-              {!busy && (!activeChapter?.sourcePath || folderFiles.length === 0) && (
-                <>
-                  <div className="upload-bar">
-                    <span className="upload-bar-label">تصویرهای ورودی</span>
-                    {files.length > 0 && (
-                      <button
-                        type="button"
-                        className="icon-button trash"
-                        onClick={() => {setFiles([]); setPages([]);}}
-                        aria-label="پاک‌کردن تصویرهای انتخاب‌شده"
-                        title="پاک‌کردن تصویرهای انتخاب‌شده"
-                      >
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-                             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M3 6h18" />
-                          <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
-                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                          <path d="M10 11v6" />
-                          <path d="M14 11v6" />
-                        </svg>
-                      </button>
-                    )}
-                  </div>
-
-                  <div
-                    className={`select batch-drop${dragOver ? ' drag-over' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label="ناحیهٔ انداختن یا چسباندن تصویرها"
-                    onClick={() => folderPicker.current?.click() ?? picker.current?.click()}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        folderPicker.current?.click() ?? picker.current?.click();
-                      }
-                    }}
-                    onDragOver={event => {event.preventDefault(); setDragOver(true);}}
-                    onDragLeave={() => setDragOver(false)}
-                    onDrop={event => {
-                      event.preventDefault();
-                      setDragOver(false);
-                      if (hasDirectoryEntry(event.dataTransfer)) {
-                        void extractDroppedFiles(event.dataTransfer).then(addFiles);
-                      } else {
-                        addFiles(event.dataTransfer.files);
-                      }
-                    }}
-                  >
-                    <input
-                      ref={folderPicker}
-                      type="file"
-                      multiple
-                      aria-label="انتخاب فولدر"
-                      hidden
-                      {...({webkitdirectory: '', directory: ''} as React.InputHTMLAttributes<HTMLInputElement>)}
-                      onChange={event => {addFiles(event.target.files); event.target.value = '';}}
-                    />
-                    <input
-                      ref={picker}
-                      type="file"
-                      multiple
-                      accept="image/png,image/jpeg,image/webp"
-                      aria-label="انتخاب تصویرها"
-                      hidden
-                      onChange={event => {addFiles(event.target.files); event.target.value = '';}}
-                    />
-                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#9bf3cc" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                      <polyline points="17 8 12 3 7 8" />
-                      <line x1="12" y1="3" x2="12" y2="15" />
-                    </svg>
-                    <span>انتخاب فولدر یا رها کردن تصاویر این چپتر</span>
-                  </div>
-                </>
-              )}
-
-              {files.length > 0 && !busy && (
-                <div className="wizard-nav start">
-                  <span className="fonts-note">{files.length} تصویر انتخاب شد.</span>
-                  <button type="button" className="ocr" onClick={() => void extract()}>
-                    استخراج متن
-                  </button>
-                  {failedFiles.length > 0 && (
-                    <button type="button" className="ghost" onClick={() => void retryFailedFiles()}>
-                      تلاش دوباره برای فایل‌های ناموفق ({failedFiles.length})
-                    </button>
-                  )}
                 </div>
               )}
 
