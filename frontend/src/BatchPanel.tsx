@@ -1017,15 +1017,42 @@ export function BatchPanel({
         const data = await syncRes.json();
         if (data.chapters) setChapters(data.chapters);
       }
+      // لیست مرحلهٔ ۲ و تعداد چپترهای کارت مرحلهٔ ۱ هم تازه شوند.
+      await fetchProjectList();
       showToast(`${label} حذف شد ✓`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'حذف چپتر انجام نشد');
     }
   };
 
+  // فهرست تصاویر پوشهٔ چپتر؛ برای هر چپتر (و هنگام بازکردن پروژه) از نو خوانده می‌شود
+  // تا مرحلهٔ ۴ به‌جای «انتخاب فولدر» فهرست واقعی تصاویر را نشان دهد.
+  const scanFolderFiles = async (sourcePath?: string | null) => {
+    if (!sourcePath) {
+      setFolderFiles([]);
+      return;
+    }
+    try {
+      const res = await fetch('/api/projects/scan-folder', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: sourcePath}),
+      });
+      if (!res.ok) {
+        setFolderFiles([]);
+        return;
+      }
+      const data = await res.json();
+      setFolderFiles(Array.isArray(data.files) ? data.files : []);
+    } catch {
+      setFolderFiles([]);
+    }
+  };
+
   const handleSwitchChapter = async (targetChapterId: string) => {
     if (!activeProjectId) return;
     setActiveChapterId(targetChapterId);
+    setFolderFiles([]);
     try {
       await fetch(`/api/projects/${activeProjectId}/chapters/${targetChapterId}/activate`, {method: 'POST'});
       const res = await fetch(`/api/projects/${activeProjectId}/chapters/${targetChapterId}`);
@@ -1038,20 +1065,7 @@ export function BatchPanel({
         // چپتر پرش نمی‌کند تا کاربر خودش مرحله‌ها را یکی‌یکی طی کند.
         setBatchStep(1);
         setChapterVersion(Date.now());
-        if (ch.sourcePath) {
-          fetch('/api/projects/scan-folder', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({path: ch.sourcePath}),
-          })
-            .then(r => (r.ok ? r.json() : null))
-            .then(data => {
-              if (data && Array.isArray(data.files)) {
-                setFolderFiles(data.files);
-              }
-            })
-            .catch(() => {});
-        }
+        await scanFolderFiles(ch.sourcePath);
       }
     } catch (e) {
       console.error('Failed to switch chapter:', e);
@@ -1100,10 +1114,21 @@ export function BatchPanel({
         });
         if (Array.isArray(proj.chapters) && proj.chapters.length > 0) {
           setChapters(proj.chapters);
-          setActiveChapterId(proj.activeChapterId || proj.chapters[0]?.id || '');
+          const chapterId = proj.activeChapterId || proj.chapters[0]?.id || '';
+          setActiveChapterId(chapterId);
+          // فایل‌های چپترِ فعال را هم بخوان؛ وگرنه مرحلهٔ ۴ پوشه را خالی می‌بیند.
+          if (chapterId) {
+            void fetch(`/api/projects/${activeProjectId}/chapters/${chapterId}`)
+              .then(r => (r.ok ? r.json() : null))
+              .then(ch => {
+                if (!ignore) void scanFolderFiles(ch?.sourcePath);
+              })
+              .catch(() => {});
+          }
         } else {
           setChapters([]);
           setActiveChapterId('');
+          setFolderFiles([]);
         }
         if (Array.isArray(proj.pages) && proj.pages.length > 0) {
           setPages(proj.pages);
@@ -1112,7 +1137,8 @@ export function BatchPanel({
           if (typeof proj.step === 'number' && proj.step >= 1 && proj.step <= 4) {
             setBatchStep(proj.step);
           }
-        } else if (proj.sourcePath) {
+        } else if (proj.sourcePath && !(Array.isArray(proj.chapters) && proj.chapters.length > 0)) {
+          // فقط پروژه‌های بدون چپتر؛ وگرنه مسیر پروژه جای فهرست چپتر را می‌گیرد.
           fetch('/api/projects/scan-folder', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -3667,7 +3693,11 @@ export function BatchPanel({
                 <button
                   type="button"
                   className="batch-btn-compact primary"
-                  onClick={() => setPrepStep(4)}
+                  onClick={async () => {
+                    // قبل از ورود، فایل‌های همان چپتر بارگذاری می‌شود.
+                    await handleSwitchChapter(activeChapterId);
+                    setPrepStep(4);
+                  }}
                 >
                   ورود به مرحله ۴: استخراج متن و ترجمه ←
                 </button>
