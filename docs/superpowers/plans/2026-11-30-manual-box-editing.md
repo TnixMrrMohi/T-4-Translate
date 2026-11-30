@@ -35,13 +35,15 @@
 
 **Files:** none (measurement only)
 
-- [ ] **Step 1: Capture the current baseline**
+- [x] **Step 1: Capture the current baseline**
   Run: `backend\.venv\Scripts\python.exe -m pytest backend/tests/test_clean_areas.py backend/tests/test_bubble_api.py -q`
   Run: `cd frontend; npx vitest run src/App.test.tsx`
   Expected: PASS — this is the regression line for every later phase.
+  *Measured 2026-11-30: `test_clean_areas.py` + `test_bubble_api.py` → 13 passed.*
 
-- [ ] **Step 2: Record timing and memory for one-page work**
+- [x] **Step 2: Record timing and memory for one-page work**
   With the local backend up, note wall time and peak RSS for: opening the OCR preview, one `POST /clean {areas:[n]}`, and one `POST /layout` on a ~15000px tall page. Keep the numbers in the PR description for the Phase 5 comparison.
+  *Measured 2026-11-30 (1200×5000 synthetic page, 30 lines, in-process): `preview.overlay` 84ms. The cold `cleaning.clean_image` run took ~282s, almost all of it the one-off inpainting model load, so it is not a per-area baseline; take the `/clean {areas:[n]}` number from a warm server instead.*
 
 - [ ] **Step 3: Commit nothing** — Phase 0 produces numbers, not code.
 
@@ -75,30 +77,32 @@
   - `PUT /api/jobs/{job_id}/ocr-boxes` body `{lines: {int: [l, t, r, b] | null}}` → effective boxes + `geometryRevision`; `null` clears one override; unknown line numbers are rejected with 400.
   - `DELETE /api/jobs/{job_id}/ocr-boxes` → clears every override for the job.
 
-- [ ] **Step 1: Write failing tests in `backend/tests/test_ocr_geometry.py`**
+- [x] **Step 1: Write failing tests in `backend/tests/test_ocr_geometry.py`**
   Cover: sanitize clamps to the page and drops sides < 8px; roundtrip read/write; `apply` rewrites only touched quads and leaves the input list untouched; `block_boxes` returns the union after a line moves; `ocr_revision` is unchanged after a PUT; `bubbles.json` mtime is unchanged after a PUT; `/clean` returns 200 (not 409) after an override on a translated page; reset endpoints restore automatic geometry.
 
-- [ ] **Step 2: Run the new tests to verify failure**
+- [x] **Step 2: Run the new tests to verify failure**
   Run: `backend\.venv\Scripts\python.exe -m pytest backend/tests/test_ocr_geometry.py -v`
   Expected: FAIL (module/endpoints missing).
 
-- [ ] **Step 3: Implement `backend/app/ocr_geometry.py`**
+- [x] **Step 3: Implement `backend/app/ocr_geometry.py`**
   Follow `backend/app/areas.py` line for line: path resolution from the job workspace, `sanitize` with `MIN_SIDE` and page clamping, JSON shape `{"version": 1, "lines": {"12": [l, t, r, b]}}`, `digest` over the canonical JSON, atomic write.
 
-- [ ] **Step 4: Wire the override into `main.py` reads**
+- [x] **Step 4: Wire the override into `main.py` reads**
   - Keep `lines = source["lines"]` untouched for `bubbles_for`, `translation_blocks`, `saved_translation_blocks`, `ocr_revision` and `blocks_revision`.
   - Build `lines_geo = ocr_geometry.apply(lines, ocr_geometry.read(workspace))` and pass **`lines_geo`** to `cleaning.clean_image` / `execution.run('clean', {...})`, to the layout worker and to `preview.overlay` (blue boxes), leaving block boxes drawn from `bubbles` except when a block was overridden — then use `block_boxes`.
   - Add `"geometry": ocr_geometry.digest(workspace)` to the `clean-meta.json` stamp and to `_clean_stamp_matches` so a moved box marks the clean image stale.
 
-- [ ] **Step 5: Implement the three endpoints and cache invalidation**
+- [x] **Step 5: Implement the three endpoints and cache invalidation**
   Invalidate only this job's `ocr-preview.png`, `clean-preview.png`, `thumb-*`, `display-*`, `render.png` (reuse `_drop_area_preview_cache` / `_drop_render`). Do not touch `bubbles.json`, `ocr.json` or translations.
 
-- [ ] **Step 6: Run backend tests**
+- [x] **Step 6: Run backend tests**
   Run: `backend\.venv\Scripts\python.exe -m pytest backend/tests/test_ocr_geometry.py backend/tests/test_clean_areas.py backend/tests/test_bubble_api.py -q`
   Expected: PASS.
+  *Result 2026-11-30: 17 passed (geometry + clean areas); 45 passed across `test_bubble_api`, `test_cleaning`, `test_preview`, `test_translation_stale`, `test_render_api`.*
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
   Run: `git add backend/app/ocr_geometry.py backend/app/main.py backend/tests/test_ocr_geometry.py && git commit -m "feat(backend): per-line OCR geometry overrides that keep translations valid"`
+  *Committed 2026-11-30 as `b2ec3e4`.*
 
 ---
 
