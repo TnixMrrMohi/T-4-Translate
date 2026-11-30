@@ -79,19 +79,6 @@ export function buildBatchText(pages: BatchPage[]): string {
 }
 
 /** متن ترجمه‌شده را بر اساس تیتر صفحه‌ها (=== 001 | name ===) تکه می‌کند. */
-/** صفحه‌هایی که یک اجرا پردازش می‌کند.
- *
- * فهرست صریح (`only`، مثل «تلاش دوباره») همیشه ملاک است. در اجرای کامل، اگر صفحه‌ای
- * کادر ویرایش‌شده داشته باشد فقط همان صفحه‌ها بازسازی می‌شوند؛ درج ترجمه (`render`)
- * چون معمولاً بعد از پاک‌سازی همهٔ صفحه‌هاست، این محدودسازی را نمی‌گیرد.
- */
-export function resolveRunTargets(
-  dirtyIds: string[], phase: 'clean' | 'render' | 'full', only?: string[],
-): string[] | undefined {
-  if (only) return only;
-  return dirtyIds.length && phase !== 'render' ? dirtyIds : undefined;
-}
-
 /** ترجمهٔ یک صفحه را با نسخهٔ منبعش می‌فرستد؛ اگر OCR عوض شده باشد نسخهٔ تازه می‌گیرد. */
 async function savePageTranslation(page: BatchPage, text: string, promo: string): Promise<any> {
   const send = async (rev: string) => {
@@ -2220,16 +2207,16 @@ export function BatchPanel({
     finishExtract(found, fileList, stillFailed, errors, joined);
   }
 
-  /** اجرای دسته‌ای: همهٔ صفحه‌ها یا فقط صفحه‌های داده‌شده (تلاش دوباره).
+  /** اجرای دسته‌ای: همهٔ صفحه‌ها یا فقط صفحه‌های داده‌شده (تلاش دوباره/اجرای هدفمند).
    *
-   * اگر صفحه‌ای کادر ویرایش‌شده داشته باشد و فهرست مشخصی داده نشده باشد، فقط همان
-   * صفحه‌ها دوباره پاک‌سازی/درج می‌شوند تا بقیهٔ صفحه‌ها بی‌دلیل از نو ساخته نشوند.
+   * شروعِ صریحِ پاک‌سازی/درج همیشه همهٔ صفحه‌ها را می‌گیرد؛ حتی صفحه‌هایی که کادرشان
+   * دستی ویرایش شده است، چون کاربر خودش دکمه را زده و منتظر بازسازی کل چپتر است.
+   * کادرِ ویرایش‌شده فقط در صفحه‌ها نشان داده می‌شود، نه در انتخاب هدف اجرا.
    */
   async function run(only?: string[], phase: 'clean' | 'render' | 'full' = 'full') {
     if (busy || !pages.length) return;
     setMessage('');
-    const dirtyIds = Object.keys(geometryDirty).filter(id => geometryDirty[id]);
-    const targetIds = resolveRunTargets(dirtyIds, phase, only);
+    const targetIds = only;
     const targets = pages.filter(page => !targetIds || targetIds.includes(page.jobId));
     const parts = splitBatchText(translated);
     cancel.current = false;
@@ -2368,11 +2355,9 @@ export function BatchPanel({
       setBatchStep(prev => (prev === 3 ? 2 : prev));
       return;
     }
-    const dirtyNote = (!only && dirtyIds.length && phase !== 'render')
-      ? ` فقط ${dirtyIds.length.toLocaleString('fa-IR')} صفحهٔ با کادر ویرایش‌شده پردازش شد.` : '';
     setMessage(bad
-      ? `${ok} صفحه پردازش شد و ${bad} صفحه ناموفق ماند؛ کنار هر صفحهٔ ناموفق دکمهٔ «تلاش دوباره» هست.${dirtyNote}`
-      : (dirtyNote.trim() || ''));
+      ? `${ok} صفحه پردازش شد و ${bad} صفحه ناموفق ماند؛ کنار هر صفحهٔ ناموفق دکمهٔ «تلاش دوباره» هست.`
+      : '');
     if (ok > 0) {
       if (phase === 'full') setBatchStep(5);
     }

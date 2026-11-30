@@ -1,7 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import React, {useState} from 'react';
-import {BatchPanel, buildBatchText, isPlainPage, resolveRunTargets, saveSkippedTranslations, skippedTranslationPages, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
+import {BatchPanel, buildBatchText, isPlainPage, saveSkippedTranslations, skippedTranslationPages, splitBatchText, STAGES, stage, withMemoryRetry} from './BatchPanel';
 import type {BatchPage} from './BatchPanel';
 import {toFaDigits} from './chapterLabel';
 
@@ -34,22 +34,6 @@ describe('قالب متن دسته‌ای', () => {
     const emptyPageParts = splitBatchText('=== 001 | a.png ===\r\n=== 002 | b.png ===\r\n[1] متن');
     expect(emptyPageParts.get(1)).toBe('');
     expect(emptyPageParts.get(2)).toBe('[1] متن');
-  });
-});
-
-describe('انتخاب صفحه‌های اجرا', () => {
-  it('اجرای کامل با کادر ویرایش‌شده فقط همان صفحه‌ها را هدف می‌گیرد', () => {
-    expect(resolveRunTargets(['a', 'c'], 'full')).toEqual(['a', 'c']);
-    expect(resolveRunTargets(['a', 'c'], 'clean')).toEqual(['a', 'c']);
-  });
-
-  it('بدون صفحهٔ ویرایش‌شده یا در درج ترجمهٔ بعد از پاک‌سازی، همهٔ صفحه‌ها پردازش می‌شوند', () => {
-    expect(resolveRunTargets([], 'full')).toBeUndefined();
-    expect(resolveRunTargets(['a'], 'render')).toBeUndefined();
-  });
-
-  it('فهرست صریح صفحه‌ها (مثل تلاش دوباره) بر فهرست صفحه‌های ویرایش‌شده مقدم است', () => {
-    expect(resolveRunTargets(['a'], 'full', ['b'])).toEqual(['b']);
   });
 });
 
@@ -512,6 +496,58 @@ describe('ورود به مرحلهٔ ۴', () => {
       expect(modalImages()[0]).not.toBe(before[0]);
     });
     expect(screen.getByRole('dialog', {name: 'پیش‌نمایش پیوستهٔ کادرهای OCR فصل'})).toBeInTheDocument();
+  });
+
+  it('شروع صریح پاک‌سازی در مرحلهٔ ۵ همهٔ صفحه‌ها را پاک‌سازی می‌کند، حتی با کادر ویرایش‌شده', async () => {
+    const calls: {url: string; method: string}[] = [];
+    mockProjectApi(
+      [
+        {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},
+        {page: 2, name: 'page2.png', jobId: 'job-p2', revision: 'r2', text: '[1] Line 2', state: 'extracted'},
+      ],
+      '=== 001 | page1.png ===\n[1] یک\n\n=== 002 | page2.png ===\n[1] دو',
+      (url, init) => {
+        const method = init?.method ?? 'GET';
+        calls.push({url, method});
+        if (url.endsWith('/ocr-boxes') && method === 'GET') {
+          return {ok: true, status: 200, json: async () => ({
+            jobId: url.split('/')[3], width: 1280, height: 1730, geometryRevision: '',
+            lines: [{number: 1, block: 1, box: [10, 10, 200, 60], overridden: false, text: 'Hello'}],
+            blocks: [{number: 1, lines: [1], box: [10, 10, 200, 60], overridden: false}],
+          })};
+        }
+        if (url.endsWith('/ocr-boxes') && method === 'PUT') {
+          return {ok: true, status: 200, json: async () => ({ok: true, boxes: {1: [9, 10, 199, 60]}, blockBoxes: {}})};
+        }
+        if (url.endsWith('/translations')) {
+          return {ok: true, status: 200, json: async () => ({translations: {1: 'یک'}})};
+        }
+        return undefined;
+      },
+    );
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
+
+    // کادر صفحهٔ ۱ را دستی جابه‌جا می‌کنیم تا صفحه «کادر ویرایش‌شده» شود.
+    fireEvent.click(screen.getAllByRole('button', {name: 'بزرگ‌نمایی'})[0]);
+    fireEvent.click(await screen.findByRole('button', {name: 'ویرایش کادرها'}));
+    const line = (await screen.findAllByRole('button', {name: 'کادر خط ۱'}))[0];
+    pointerDown(line);
+    await waitFor(() => expect(line).toHaveAttribute('aria-pressed', 'true'));
+    fireEvent.keyDown(line, {key: 'ArrowLeft'});
+    fireEvent.click(screen.getByRole('button', {name: 'بستن ✕'}));
+    await waitFor(() => expect(calls.some(call => call.method === 'PUT' && call.url.endsWith('/ocr-boxes'))).toBe(true));
+
+    // شروع صریح پاک‌سازی نباید به همان یک صفحهٔ ویرایش‌شده محدود شود.
+    fireEvent.click(screen.getByRole('button', {name: 'ذخیرهٔ ترجمه و ادامه ←'}));
+
+    await waitFor(() => {
+      const cleaned = calls.filter(call => call.method === 'POST' && call.url.endsWith('/clean'))
+        .map(call => call.url);
+      expect(cleaned).toEqual(['/api/jobs/job-p1/clean', '/api/jobs/job-p2/clean']);
+    });
   });
 
   it('در مرحلهٔ ۲ تنظیمات واترمارک و متن‌های کج با کلیک عوض شده و درخواست مناسب ارسال می‌شود', async () => {
