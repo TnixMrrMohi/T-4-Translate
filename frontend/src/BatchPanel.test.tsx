@@ -936,4 +936,45 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     });
     expect(deleteCalls).not.toContain('/api/jobs?mode=batch');
   });
+
+  it('در خطای ۴۰۹ هنگام ذخیرهٔ ترجمه، مودال تعارض نمایش داده می‌شود و هیچ POST دومی به /translations زده نمی‌شود', async () => {
+    mockProjectApi([
+      {page: 1, name: '1.png', jobId: 'j_409', revision: 'rev_old', text: '[1] Hello', state: 'extracted'},
+    ]);
+    const baseFetch = globalThis.fetch;
+    let translationPostCount = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url === '/api/jobs/j_409/translations' && method === 'POST') {
+        translationPostCount += 1;
+        return new Response(JSON.stringify({detail: 'OCR source revision mismatch'}), {status: 409});
+      }
+      if (url.startsWith('/api/jobs/j_409/translation-source')) {
+        return new Response(JSON.stringify({revision: 'rev_new', text: '[1] Updated'}), {status: 200});
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
+
+    const faTextarea = await screen.findByLabelText('متن ترجمه‌شده (فارسی)');
+    fireEvent.change(faTextarea, {target: {value: '=== 001 | 1.png ===\n[1] سلام'}});
+
+    const saveAndContinueBtn = await screen.findByRole('button', {name: /ذخیرهٔ ترجمه و ادامه/i});
+    fireEvent.click(saveAndContinueBtn);
+
+    expect(await screen.findByRole('dialog', {name: 'تعارض نسخهٔ ترجمه'})).toBeInTheDocument();
+    expect(translationPostCount).toBe(1);
+
+    const reloadBtn = screen.getByRole('button', {name: 'بارگذاری منبع تازه'});
+    fireEvent.click(reloadBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', {name: 'تعارض نسخهٔ ترجمه'})).not.toBeInTheDocument();
+    });
+    expect(translationPostCount).toBe(1);
+  });
 });

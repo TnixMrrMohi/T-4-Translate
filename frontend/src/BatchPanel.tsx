@@ -80,28 +80,14 @@ export function buildBatchText(pages: BatchPage[]): string {
 }
 
 /** متن ترجمه‌شده را بر اساس تیتر صفحه‌ها (=== 001 | name ===) تکه می‌کند. */
-/** ترجمهٔ یک صفحه را با نسخهٔ منبعش می‌فرستد؛ اگر OCR عوض شده باشد نسخهٔ تازه می‌گیرد. */
+/** ترجمهٔ یک صفحه را با نسخهٔ منبعش می‌فرستد؛ در صورت ۴۰۹ خطا را به بالاتر پرتاب می‌کند. */
 async function savePageTranslation(page: BatchPage, text: string, promo: string): Promise<any> {
-  const send = async (rev: string) => {
-    const res = await call(`/api/jobs/${page.jobId}/translations`, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({sourceRevision: rev, text, promo}),
-    }, 'ذخیرهٔ ترجمه');
-    return await res.json().catch(() => ({}));
-  };
-  try {
-    return await send(page.revision);
-  } catch (saveErr) {
-    if (saveErr instanceof HttpError && saveErr.status === 409 && saveErr.message.includes('OCR')) {
-      const res = await call(`/api/jobs/${page.jobId}/translation-source?promo=${promo}`, undefined, 'منبع ترجمه');
-      const freshSource = await res.json();
-      const result = await send(freshSource.revision);
-      page.revision = freshSource.revision;
-      return result;
-    }
-    throw saveErr;
-  }
+  const res = await call(`/api/jobs/${page.jobId}/translations`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({sourceRevision: page.revision, text, promo}),
+  }, 'ذخیرهٔ ترجمه');
+  return await res.json().catch(() => ({}));
 }
 
 /** صفحه‌هایی که کادرشان عوض نشده: ترجمهشان ذخیره می‌شود ولی پاک‌سازی/درج نمی‌شوند. */
@@ -958,6 +944,7 @@ export function BatchPanel({
   const [progress, setProgress] = useState('');
   const cancel = useRef(false);
   const runJobIdsRef = useRef<string[]>([]);
+  const [conflictPage, setConflictPage] = useState<{page: BatchPage; index: number} | null>(null);
   const currentRunningJobId = useRef<string | null>(null);
   const [cancelPending, setCancelPending] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
@@ -2343,7 +2330,12 @@ export function BatchPanel({
         markGeometry(page.jobId, false);
         ok += 1;
       } catch (error) {
-        update(index, {state: 'failed', error: error instanceof Error ? error.message : 'خطا'});
+        if (error instanceof HttpError && error.status === 409) {
+          setConflictPage({page, index});
+          update(index, {state: 'failed', error: 'منبع ترجمه این صفحه عوض شده است؛ متن را مرور و دوباره ذخیره کنید.'});
+        } else {
+          update(index, {state: 'failed', error: error instanceof Error ? error.message : 'خطا'});
+        }
         bad += 1;
       }
     }
@@ -5091,6 +5083,83 @@ export function BatchPanel({
             setChapterCreateOpen(false);
           }}
         />
+      )}
+      {conflictPage && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تعارض نسخهٔ ترجمه"
+          data-overlay="modal"
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            style={{
+              background: '#0f172a',
+              border: '1px solid #f59e0b',
+              borderRadius: '12px',
+              padding: '24px 28px',
+              maxWidth: '440px',
+              width: '90%',
+              margin: 'auto',
+              color: '#f1f5f9',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+              textAlign: 'center',
+            }}
+          >
+            <div style={{fontSize: '1.05rem', fontWeight: 700, color: '#fbbf24'}}>
+              تغییر منبع ترجمه
+            </div>
+            <div style={{fontSize: '0.94rem', color: '#e2e8f0'}}>
+              منبع ترجمه این صفحه عوض شده است؛ متن را مرور و دوباره ذخیره کنید
+            </div>
+            <div style={{display: 'flex', justifyContent: 'center', gap: '10px', marginTop: '4px'}}>
+              <button
+                type="button"
+                className="batch-btn-compact primary"
+                onClick={async () => {
+                  const target = conflictPage;
+                  try {
+                    const res = await call(
+                      `/api/jobs/${target.page.jobId}/translation-source?promo=${promoAction}`,
+                      undefined,
+                      'منبع ترجمه',
+                    );
+                    const freshSource = await res.json();
+                    setPages(prev =>
+                      prev.map((p, idx) =>
+                        idx === target.index
+                          ? {
+                              ...p,
+                              revision: freshSource.revision ?? p.revision,
+                              text: typeof freshSource.text === 'string' ? freshSource.text : p.text,
+                              state: 'extracted',
+                              error: undefined,
+                            }
+                          : p,
+                      ),
+                    );
+                    setConflictPage(null);
+                  } catch (err) {
+                    setMessage(err instanceof Error ? err.message : 'خطا در بارگذاری منبع تازه');
+                  }
+                }}
+              >
+                بارگذاری منبع تازه
+              </button>
+              <button
+                type="button"
+                className="batch-btn-compact ghost"
+                onClick={() => setConflictPage(null)}
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
