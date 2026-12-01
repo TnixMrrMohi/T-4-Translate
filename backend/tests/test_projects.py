@@ -420,4 +420,33 @@ def test_delete_chapter_removes_folders_and_images(temp_data_dir):
     assert all(c["chapterNumber"] != 3 for c in pm.list_chapters(proj_id))
 
 
+def test_concurrent_create_chapter_preserves_both_in_manifest(temp_data_dir):
+    import threading
+
+    pm = ProjectManager(data_dir=temp_data_dir)
+    proj_id = pm.create_project(name="Concurrent Manhwa")["id"]
+
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def worker(num: int):
+        try:
+            barrier.wait(timeout=5)
+            pm.create_chapter(proj_id, name=f"Chapter {num}", chapter_number=num)
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=worker, args=(1,))
+    t2 = threading.Thread(target=worker, args=(2,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert not errors
+    chapters = pm.list_chapters(proj_id)
+    nums = sorted(c["chapterNumber"] for c in chapters)
+    assert nums == [1, 2]
+
+
 

@@ -2,6 +2,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ class ProjectManager:
         self.projects_dir.mkdir(parents=True, exist_ok=True)
         self.manhwa_dir = self.data_dir / "manhwa"
         self.manhwa_dir.mkdir(parents=True, exist_ok=True)
+        self._manifest_lock = threading.RLock()
 
     def _find_manhwa_dir_by_project_id(self, project_id: str) -> Optional[Path]:
         """Finds the manhwa root directory containing this project_id in .t4/project.json."""
@@ -524,15 +526,16 @@ class ProjectManager:
 
         # به‌روزرسانی فیلدهای سطح بالای پروژه در صورت وجود
         if "name" in state_update and state_update["name"]:
-            manifest_path = self._get_manifest_path(project_id)
-            if manifest_path.exists():
-                try:
-                    with open(manifest_path, "r", encoding="utf-8") as f:
-                        raw_m = json.load(f)
-                    raw_m["name"] = state_update["name"]
-                    self._atomic_write_json(manifest_path, raw_m)
-                except Exception:
-                    pass
+            with self._manifest_lock:
+                manifest_path = self._get_manifest_path(project_id)
+                if manifest_path.exists():
+                    try:
+                        with open(manifest_path, "r", encoding="utf-8") as f:
+                            raw_m = json.load(f)
+                        raw_m["name"] = state_update["name"]
+                        self._atomic_write_json(manifest_path, raw_m)
+                    except Exception:
+                        pass
 
         active_ch_id = current.get("activeChapterId")
         if not active_ch_id:
@@ -565,6 +568,25 @@ class ProjectManager:
         return self._sort_chapters(chapters)
 
     def create_chapter(
+        self,
+        project_id: str,
+        name: Optional[str] = None,
+        chapter_number: Optional[int] = None,
+        source_path: Optional[str] = None,
+        source_mode: str = "internal",
+        settings: Optional[dict] = None,
+    ) -> Dict[str, Any]:
+        with self._manifest_lock:
+            return self._create_chapter_locked(
+                project_id=project_id,
+                name=name,
+                chapter_number=chapter_number,
+                source_path=source_path,
+                source_mode=source_mode,
+                settings=settings,
+            )
+
+    def _create_chapter_locked(
         self,
         project_id: str,
         name: Optional[str] = None,
@@ -643,13 +665,14 @@ class ProjectManager:
             "sourcePath": resolved_source_path,
         }
 
-        chapters.append(ch_summary)
-        # Update manifest on disk
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            raw_manifest = json.load(f)
-        raw_manifest["chapters"] = chapters
-        raw_manifest["updatedAt"] = now_iso
-        self._atomic_write_json(manifest_path, raw_manifest)
+        with self._manifest_lock:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                raw_manifest = json.load(f)
+            current_chapters = raw_manifest.get("chapters", [])
+            current_chapters.append(ch_summary)
+            raw_manifest["chapters"] = current_chapters
+            raw_manifest["updatedAt"] = now_iso
+            self._atomic_write_json(manifest_path, raw_manifest)
 
         return ch_data
 
@@ -678,32 +701,33 @@ class ProjectManager:
         self._atomic_write_json(self._get_chapter_path(project_id, chapter_id), ch_data)
 
         # Update summary in project.json
-        manifest_path = self._get_manifest_path(project_id)
-        if manifest_path.exists():
-            try:
-                with open(manifest_path, "r", encoding="utf-8") as f:
-                    manifest = json.load(f)
-                chapters = manifest.get("chapters", [])
-                pages = ch_data.get("pages", [])
-                done_count = sum(1 for p in pages if p.get("state") == "done")
-                for ch in chapters:
-                    if ch.get("id") == chapter_id:
-                        ch["name"] = ch_data.get("name", ch.get("name"))
-                        ch["chapterNumber"] = ch_data.get("chapterNumber", ch.get("chapterNumber"))
-                        ch["step"] = ch_data.get("step", ch.get("step", 1))
-                        ch["totalPages"] = len(pages)
-                        ch["donePages"] = done_count
-                        ch["updatedAt"] = now_iso
-                        if ch_data.get("sourcePath"):
-                            ch["sourcePath"] = ch_data["sourcePath"]
-                        if ch_data.get("sourceMode"):
-                            ch["sourceMode"] = ch_data["sourceMode"]
-                        break
-                manifest["chapters"] = chapters
-                manifest["updatedAt"] = now_iso
-                self._atomic_write_json(manifest_path, manifest)
-            except Exception:
-                pass
+        with self._manifest_lock:
+            manifest_path = self._get_manifest_path(project_id)
+            if manifest_path.exists():
+                try:
+                    with open(manifest_path, "r", encoding="utf-8") as f:
+                        manifest = json.load(f)
+                    chapters = manifest.get("chapters", [])
+                    pages = ch_data.get("pages", [])
+                    done_count = sum(1 for p in pages if p.get("state") == "done")
+                    for ch in chapters:
+                        if ch.get("id") == chapter_id:
+                            ch["name"] = ch_data.get("name", ch.get("name"))
+                            ch["chapterNumber"] = ch_data.get("chapterNumber", ch.get("chapterNumber"))
+                            ch["step"] = ch_data.get("step", ch.get("step", 1))
+                            ch["totalPages"] = len(pages)
+                            ch["donePages"] = done_count
+                            ch["updatedAt"] = now_iso
+                            if ch_data.get("sourcePath"):
+                                ch["sourcePath"] = ch_data["sourcePath"]
+                            if ch_data.get("sourceMode"):
+                                ch["sourceMode"] = ch_data["sourceMode"]
+                            break
+                    manifest["chapters"] = chapters
+                    manifest["updatedAt"] = now_iso
+                    self._atomic_write_json(manifest_path, manifest)
+                except Exception:
+                    pass
 
         return ch_data
 
