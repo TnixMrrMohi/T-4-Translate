@@ -760,9 +760,27 @@ class ProjectManager:
 
         return ch_data
 
+    def _cleanup_jobs_for_ids(self, job_ids: set[str]) -> None:
+        jobs_dir = self.data_dir / "jobs"
+        if not jobs_dir.exists() or not job_ids:
+            return
+        for jid in job_ids:
+            if not jid:
+                continue
+            jdir = jobs_dir / str(jid)
+            if jdir.is_dir():
+                shutil.rmtree(jdir, ignore_errors=True)
+
     def delete_chapter(self, project_id: str, chapter_id: str) -> bool:
         ch_path = self._get_chapter_path(project_id, chapter_id)
         ch_data = self.get_chapter(project_id, chapter_id)
+        if ch_data:
+            jids = {
+                p.get("jobId")
+                for p in (ch_data.get("pages") or []) + (ch_data.get("outFiles") or [])
+                if isinstance(p, dict) and p.get("jobId")
+            }
+            self._cleanup_jobs_for_ids(jids)
         if ch_path.exists():
             try:
                 ch_path.unlink()
