@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from app.request_limits import RequestBodyLimit
-from app import (areas as area_overrides, bubbles, cleaning, diagnostics, fonts, hardware, inpaint, layout as layouts, models,
+from app import (areas as area_overrides, bubbles, cleaning, diagnostics, fonts, hardware, inpaint, layout as layouts, models, ocr_geometry,
                  ocr, preview, progress, rendering, updater, execution)
 from app.translations import parse_translation
 from app.projects import ProjectManager
@@ -811,10 +811,10 @@ async def update_ocr_settings(job_id: str, payload: OcrSettingsPayload) -> dict:
         block_list = None
         try:
             block_list = translation_blocks(job_id, active_lines, filter_sfx=False)
-            block_list = area_overrides.effective_blocks(block_list, _area_boxes(job_id))
+            block_list = _effective_block_list(job_id, active_lines, block_list)
         except Exception:
             pass
-        await run_native_safely(_write_overlay, workspace, active_lines, block_list)
+        await run_native_safely(_write_overlay, workspace, active_lines, block_list, _line_boxes(job_id))
 
     return {"ok": True, "filterSlanted": filter_slanted, "linesCount": len(active_lines), "revision": rev}
 
@@ -852,6 +852,13 @@ class AreaBoxInput(BaseModel):
     """کادر دستی [چپ، بالا، راست، پایین] برای یک ناحیه؛ None یعنی بازگشت به خودکار."""
 
     box: list[int] | None = Field(default=None, max_length=4)
+
+
+class OcrBoxesInput(BaseModel):
+    """کادر دستی خطوط و بلوک‌ها؛ None یعنی همان مورد به کادر خودکار برگردد."""
+
+    lines: dict[int, list[int] | None] = Field(default_factory=dict, max_length=ocr_geometry.MAX_LINES)
+    blocks: dict[int, list[int] | None] = Field(default_factory=dict, max_length=ocr_geometry.MAX_LINES)
 
 
 class CleanInput(BaseModel):
@@ -1182,6 +1189,25 @@ def _area_boxes(job_id: str) -> dict[int, list[int]]:
                                int(state.get("height") or 0))
 
 
+def _line_boxes(job_id: str) -> dict[int, list[int]]:
+    """کادرهای دستی خطوط (کادرهای آبی) که کاربر جابه‌جا کرده است."""
+    state = get_job(job_id)
+    return ocr_geometry.read(workspace_for(job_id), int(state.get("width") or 0),
+                             int(state.get("height") or 0))
+
+
+def _effective_block_list(job_id: str, lines: list, block_list: list) -> list:
+    """بلوک‌ها با کادر مؤثر: اجتماع خطوط جابه‌جاشده، سپس کادر دستی ناحیه.
+
+    کادر آبی جابه‌جا شده کادر قرمز بلوکش را هم با خود می‌برد، ولی شمارهٔ بلوک‌ها،
+    عضویت خطوط و کادر دستی ناحیه دست نمی‌خورند.
+    """
+    boxes = _line_boxes(job_id)
+    if boxes:
+        block_list = ocr_geometry.with_block_boxes(block_list, lines, boxes)
+    return area_overrides.effective_blocks(block_list, _area_boxes(job_id))
+
+
 def _drop_area_preview_cache(workspace: Path) -> None:
     """پیش‌نمایش‌هایی که کادر نواحی را نشان می‌دهند با تغییر کادر باطل می‌شوند."""
     patterns = ("ocr-preview.png", "ocr-preview-rev.txt", "clean-preview.png",
@@ -1209,6 +1235,9 @@ async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -
                 return {"jobId": job_id, "cleaned": 0, "message": "تصویر متنی برای پاک‌سازی ندارد."}
             raise HTTPException(409, "ترجمه‌ای برای پاک‌سازی وجود ندارد.")
         source = get_ocr(job_id)
+        # کادرهای دستی خطوط فقط روی کپی اعمال می‌شوند؛ ترجمه، کش بلوک‌ها و شماره‌گذاری
+        # همچنان با هندسهٔ اصلی OCR کار می‌کنند تا کهنه نشوند.
+        lines_geo = ocr_geometry.apply(source["lines"], _line_boxes(job_id))
         areas = None
         if body is not None and body.areas is not None:
             block_list = saved_translation_blocks(job_id, source["lines"], translation)
@@ -1276,13 +1305,13 @@ async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -
             try:
                 if os.environ.get('T4_WORKER_MODE') == 'inline':
                     clean, mask = await run_native_safely(
-                        partial(cleaning.clean_image, workspace / "source.img", source["lines"],
+                        partial(cleaning.clean_image, workspace / "source.img", lines_geo,
                                 line_translations, base=base, only=only, force=base is not None, grow=line_grow, shift=line_shift,
                                 repeat=outside_lines, rects=rects,
                                 extra=set(translation.get("cleanLines") or []), on_progress=report))
                 else:
                     clean,mask=await execution.run('clean',{
-                        'path':str(workspace/'source.img'),'lines':source['lines'],
+                        'path':str(workspace/'source.img'),'lines':lines_geo,
                         'translations':line_translations,'base':str(base) if base else None,
                         'only':sorted(only) if only is not None else None,'force':base is not None,'grow':line_grow,'repeat':sorted(outside_lines),'shift':{k:list(v) for k,v in line_shift.items()},
                         'rects':rects,'extra':translation.get('cleanLines') or []},workspace,f'{job_id}:clean')
@@ -1304,7 +1333,8 @@ async def clean_job(job_id: str, body: CleanInput | None = Body(default=None)) -
                 clean.close()
                 mask.close()
             stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"],
-                     "areas": area_overrides.digest(workspace)}
+                     "areas": area_overrides.digest(workspace),
+                     "geometry": ocr_geometry.digest(workspace)}
             (workspace / "clean-meta.json.tmp").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
             os.replace(workspace / "clean-meta.json.tmp", workspace / "clean-meta.json")
             # پاک‌سازی تغییر کرده است؛ پیش‌نمایش رندر قبلی دیگر معتبر نیست.
@@ -1343,7 +1373,7 @@ def clean_areas(job_id: str) -> dict:
     source = get_ocr(job_id)
     block_list = saved_translation_blocks(job_id, source["lines"], translation)
     boxes = _area_boxes(job_id)
-    effective = area_overrides.effective_blocks(block_list, boxes)
+    effective = _effective_block_list(job_id, source["lines"], block_list)
     texts = translation.get("translations") or {}
     blanks_set = set(translation.get("blanks") or [])
     areas = []
@@ -1393,6 +1423,116 @@ def save_clean_area(job_id: str, number: int, payload: AreaBoxInput) -> dict:
 def reset_clean_area(job_id: str, number: int) -> dict:
     """کادر دستی یک ناحیه را حذف می‌کند و کادر خودکار برمی‌گردد."""
     return save_clean_area(job_id, number, AreaBoxInput(box=None))
+
+
+@app.get("/api/jobs/{job_id}/ocr-boxes")
+def ocr_boxes(job_id: str) -> dict:
+    """کادر مؤثر خطوط (آبی) و بلوک‌ها (قرمز) برای ویرایش دستی روی پیش‌نمایش."""
+    get_job(job_id)
+    source = get_ocr(job_id)
+    lines = source.get("lines") or []
+    if len(lines) > 9999:
+        raise HTTPException(400, "تعداد خطوط برای ویرایش کادر بیش از حد مجاز است.")
+    workspace = workspace_for(job_id)
+    state = get_job(job_id)
+    width, height = int(state.get("width") or 0), int(state.get("height") or 0)
+    boxes = ocr_geometry.read(workspace, width, height)
+    try:
+        block_list = saved_translation_blocks(job_id, lines, read_translation(job_id))
+    except HTTPException:
+        block_list = translation_blocks(job_id, lines)
+    effective = _effective_block_list(job_id, lines, block_list)
+    owner: dict[int, int] = {}
+    for item in block_list:
+        for number in item.get("lines") or []:
+            try:
+                owner[int(number)] = int(item["number"])
+            except (TypeError, ValueError):
+                continue
+    line_items = []
+    for number, line in enumerate(lines, 1):
+        box = boxes.get(number) or ocr_geometry.line_box(line)
+        if box is None:
+            continue
+        line_items.append({
+            "number": number, "block": owner.get(number), "box": box,
+            "overridden": number in boxes,
+            "text": str(line.get("text") or "")[:80] if isinstance(line, dict) else "",
+        })
+    state = get_job(job_id)
+    moved = ocr_geometry.block_boxes(lines, block_list, boxes)
+    manual_blocks = _area_boxes(job_id)
+    block_items = [{"number": item["number"], "lines": list(item.get("lines") or []),
+                    "box": item.get("bbox"), "cleanBox": item.get("area") or item.get("bbox"),
+                    "overridden": item["number"] in moved or item["number"] in manual_blocks}
+                   for item in effective]
+    return {"jobId": job_id, "width": int(state.get("width") or 0),
+            "height": int(state.get("height") or 0),
+            "geometryRevision": ocr_geometry.digest(workspace),
+            "lines": line_items, "blocks": block_items}
+
+
+@app.put("/api/jobs/{job_id}/ocr-boxes")
+def save_ocr_boxes(job_id: str, payload: OcrBoxesInput) -> dict:
+    """کادرهای خط و بلوک را یک‌جا ذخیره می‌کند؛ None یعنی همان مورد خودکار شود."""
+    get_job(job_id)
+    source = get_ocr(job_id)
+    lines = source.get("lines") or []
+    workspace = workspace_for(job_id)
+    state = get_job(job_id)
+    width, height = int(state.get("width") or 0), int(state.get("height") or 0)
+    boxes = ocr_geometry.read(workspace, width, height)
+    manual_blocks = _area_boxes(job_id)
+    for number, value in payload.lines.items():
+        if number < 1 or number > len(lines):
+            raise HTTPException(400, f"خط {number} در این کار وجود ندارد.")
+        if value is None:
+            boxes.pop(number, None)
+            continue
+        box = ocr_geometry.sanitize(value, width, height)
+        if box is None:
+            raise HTTPException(400, "کادر خط معتبر نیست (حداقل ۸×۸ پیکسل).")
+        boxes[number] = box
+    if payload.blocks:
+        try:
+            block_list = saved_translation_blocks(job_id, lines, read_translation(job_id))
+        except HTTPException:
+            block_list = translation_blocks(job_id, lines)
+        known_blocks = {int(item["number"]) for item in block_list}
+        for number, value in payload.blocks.items():
+            if number not in known_blocks:
+                raise HTTPException(400, f"ناحیهٔ {number} در این کار وجود ندارد.")
+            if value is None:
+                manual_blocks.pop(number, None)
+                continue
+            box = ocr_geometry.sanitize(value, width, height)
+            if box is None:
+                raise HTTPException(400, "کادر ناحیه معتبر نیست (حداقل ۸×۸ پیکسل).")
+            manual_blocks[number] = box
+    boxes = ocr_geometry.write(workspace, boxes)
+    if payload.blocks:
+        manual_blocks = area_overrides.write(workspace, manual_blocks)
+    # کادر نو روی پیش‌نمایش‌ها و تصویر پاک‌شده اثر دارد، نه روی OCR یا ترجمه.
+    _drop_area_preview_cache(workspace)
+    _drop_render(workspace)
+    diagnostics.log_event("ocr.geometry.saved", jobId=job_id, count=len(boxes), blockCount=len(manual_blocks))
+    return {"ok": True, "jobId": job_id,
+            "boxes": {str(key): value for key, value in boxes.items()},
+            "blockBoxes": {str(key): value for key, value in manual_blocks.items()},
+            "geometryRevision": ocr_geometry.digest(workspace)}
+
+
+@app.delete("/api/jobs/{job_id}/ocr-boxes")
+def reset_ocr_boxes(job_id: str) -> dict:
+    """همهٔ کادرهای دستی خطوط را به هندسهٔ خودکار برمی‌گرداند."""
+    get_job(job_id)
+    workspace = workspace_for(job_id)
+    ocr_geometry.write(workspace, {})
+    _drop_area_preview_cache(workspace)
+    _drop_render(workspace)
+    diagnostics.log_event("ocr.geometry.reset", jobId=job_id)
+    return {"ok": True, "jobId": job_id, "boxes": {},
+            "geometryRevision": ocr_geometry.digest(workspace)}
 
 
 @app.get("/api/jobs/{job_id}/clean")
@@ -1833,9 +1973,14 @@ def _clean_stamp_matches(workspace: Path, translation: dict) -> bool:
         return False
     current_areas = area_overrides.digest(workspace)
     stored_areas = stamp.get("areas")
-    if stored_areas is None and not current_areas:
+    if stored_areas != current_areas and not (stored_areas is None and not current_areas):
+        return False
+    # کادر آبیِ جابه‌جاشده هم تصویر پاک‌شده را کهنه می‌کند.
+    current_geometry = ocr_geometry.digest(workspace)
+    stored_geometry = stamp.get("geometry")
+    if stored_geometry is None and not current_geometry:
         return True
-    return stored_areas == current_areas
+    return stored_geometry == current_geometry
 
 
 @app.post("/api/jobs/{job_id}/render")
@@ -2744,9 +2889,15 @@ def get_source_img(job_id: str):
     return FileResponse(path, media_type=source_media_type(workspace), headers={"Cache-Control": "no-store"})
 
 
-def _write_overlay(workspace: Path, lines: list, blocks: list | None = None) -> None:
-    """رندر پیش‌نمایش در نخ کارگر و ذخیرهٔ اتمی همراه با نسخهٔ OCR."""
-    image = preview.overlay(workspace / "source.img", lines, blocks=blocks)
+def _write_overlay(workspace: Path, lines: list, blocks: list | None = None,
+                   boxes: dict[int, list[int]] | None = None) -> None:
+    """رندر پیش‌نمایش در نخ کارگر و ذخیرهٔ اتمی همراه با نسخهٔ OCR.
+
+    کادرهای دستی روی یک کپی از خطوط رسم می‌شوند؛ اثر انگشت ذخیره‌شده همان هندسهٔ
+    اصلی OCR می‌ماند تا پیش‌نمایش با هر درخواست دوباره ساخته نشود.
+    """
+    image = preview.overlay(workspace / "source.img", ocr_geometry.apply(lines, boxes or {}),
+                            blocks=blocks)
     tmp = workspace / "ocr-preview.png.tmp"
     try:
         image.save(tmp, format="PNG")
@@ -2775,10 +2926,11 @@ async def _ensure_ocr_preview(job_id: str) -> Path:
                 block_list = None
                 try:
                     block_list = translation_blocks(job_id, result["lines"], filter_sfx=False)
-                    block_list = area_overrides.effective_blocks(block_list, _area_boxes(job_id))
+                    block_list = _effective_block_list(job_id, result["lines"], block_list)
                 except Exception:
                     pass
-                await run_native_safely(_write_overlay, workspace, result["lines"], block_list)
+                await run_native_safely(_write_overlay, workspace, result["lines"], block_list,
+                                        _line_boxes(job_id))
             except preview.PreviewError as exc:
                 raise HTTPException(400, str(exc)) from None
             except Exception as exc:
@@ -3249,8 +3401,12 @@ class CrawlerDownloadInput(BaseModel):
     series_name: str
     target_dir: str | None = None
     mode: str = "missing"  # "missing", "all", "range"
-    range_from: int = 0
-    range_to: int = 1
+    range_from: float = 0
+    range_to: float = 1
+
+
+class CrawlerScriptInput(BaseModel):
+    content: str
 
 
 class CreateChapterInput(BaseModel):
@@ -3380,6 +3536,49 @@ def _resolve_crawler_project_path(series_name: str, target_dir: str | None) -> P
         root = Path(os.environ.get("T4_DATA_DIR", str(Path.home() / ".t4-translate"))) / "manhwa"
     root.mkdir(parents=True, exist_ok=True)
     return root / safe_name
+
+
+@app.get("/api/crawler/script")
+def get_crawler_script() -> dict:
+    from app import crawler_sites
+
+    content = crawler_sites.ensure_script()
+    rules, error = crawler_sites.validate_script(content)
+    return {
+        "path": str(crawler_sites.script_path()),
+        "content": content,
+        "valid": error is None,
+        "error": error,
+        "sites": [rule.get("name") for rule in rules],
+        "default": crawler_sites.DEFAULT_SCRIPT,
+    }
+
+
+@app.put("/api/crawler/script")
+def save_crawler_script(data: CrawlerScriptInput) -> dict:
+    from app import crawler_sites
+
+    rules, error = crawler_sites.validate_script(data.content)
+    if error:
+        raise HTTPException(400, error)
+    crawler_sites.save_script(data.content)
+    return {"ok": True, "path": str(crawler_sites.script_path()), "sites": [rule.get("name") for rule in rules]}
+
+
+@app.post("/api/crawler/script/reset")
+def reset_crawler_script() -> dict:
+    from app import crawler_sites
+
+    content = crawler_sites.reset_script()
+    rules, error = crawler_sites.validate_script(content)
+    return {
+        "ok": error is None,
+        "path": str(crawler_sites.script_path()),
+        "content": content,
+        "valid": error is None,
+        "error": error,
+        "sites": [rule.get("name") for rule in rules],
+    }
 
 
 @app.post("/api/crawler/map")

@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.chapter_numbers import parse_chapter_number
+
 
 def natural_sort_key(s: str) -> List[Any]:
     """Clustering digits and letters for human natural sorting (e.g. 1, 2, 10)."""
@@ -207,9 +209,8 @@ class ProjectManager:
                 resolved_en = ch_folder.resolve()
                 ch_item = existing_by_path.get(resolved_en) or existing_by_name.get(ch_folder.name)
 
-                # Extract chapter number if present
-                num_match = re.search(r'\d+', ch_folder.name)
-                extracted_num = int(num_match.group(0)) if num_match else len(updated_chapters) + 1
+                # Extract chapter number if present (decimals like "Chapter 0.5" included)
+                extracted_num = parse_chapter_number(ch_folder.name, len(updated_chapters) + 1)
 
                 if not ch_item:
                     ch_id = f"chap_{uuid.uuid4().hex[:8]}"
@@ -261,6 +262,7 @@ class ProjectManager:
                         ch_item["donePages"] = fa_count
                     ch_item["sourcePath"] = str(resolved_en)
                     ch_item["sourceMode"] = "folder"
+                    ch_item["chapterNumber"] = extracted_num
                     ch_path = self._get_chapter_path(project_id, ch_item["id"])
                     if ch_path.exists():
                         try:
@@ -268,6 +270,7 @@ class ProjectManager:
                                 raw_ch = json.load(f)
                             raw_ch["sourcePath"] = str(resolved_en)
                             raw_ch["sourceMode"] = "folder"
+                            raw_ch["chapterNumber"] = extracted_num
                             self._atomic_write_json(ch_path, raw_ch)
                         except Exception:
                             pass
@@ -727,16 +730,23 @@ class ProjectManager:
             manifest["updatedAt"] = datetime.now(timezone.utc).isoformat()
             self._atomic_write_json(manifest_path, manifest)
 
-            # If this chapter was linked to an on-disk en/ and fa/ folder, remove the empty chapter folder so sync doesn't resurrect it
+            # Remove the chapter's on-disk en/ and fa/ folders (with their images)
+            # so a deleted chapter is not resurrected by the next sync.
             if ch_data and ch_data.get("name"):
                 ch_name = ch_data["name"]
                 manhwa_root = self.get_storage_path(manifest.get("name") or project_id)
-                en_ch = manhwa_root / "en" / ch_name
-                fa_ch = manhwa_root / "fa" / ch_name
-                if en_ch.exists() and en_ch.is_dir() and not any(en_ch.iterdir()):
-                    shutil.rmtree(en_ch, ignore_errors=True)
-                if fa_ch.exists() and fa_ch.is_dir() and not any(fa_ch.iterdir()):
-                    shutil.rmtree(fa_ch, ignore_errors=True)
+                try:
+                    root_resolved = manhwa_root.resolve()
+                except Exception:
+                    root_resolved = None
+                for folder in (manhwa_root / "en" / ch_name, manhwa_root / "fa" / ch_name):
+                    try:
+                        resolved = folder.resolve()
+                        inside_root = root_resolved is not None and root_resolved in resolved.parents
+                        if inside_root and resolved.is_dir():
+                            shutil.rmtree(resolved, ignore_errors=True)
+                    except Exception:
+                        pass
 
             return True
         except Exception:

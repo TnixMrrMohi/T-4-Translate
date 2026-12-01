@@ -2,12 +2,13 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {CompareSlider} from './CompareSlider';
 import {Overlay, useOverlayIsolation} from './Overlay';
+import {RegionEditor} from './RegionEditor';
+import {OcrBoxEditor} from './OcrBoxEditor';
 import {TextLayoutEditor} from './TextLayoutEditor';
 import {persianFontName} from './fontName';
 import {fontCssFamily, loadFont} from './fontFace';
 import SystemPanel from './SystemPanel';
 import {BatchPanel} from './BatchPanel';
-import {ProjectManagerModal} from './ProjectManagerModal';
 import {copyToClipboard} from './clipboard';
 import {DEFAULT_TRANSLATION_PROMPT, getStoredPromptTemplate} from './promptTemplate';
 import type {LayoutDoc, TextOverrides} from './TextLayoutEditor';
@@ -408,105 +409,7 @@ function applyAreaBox(areas: CleanArea[], number: number, saved: SavedAreaBox): 
   return areas.map(area => area.number === number ? {...area, ...saved} : area);
 }
 
-/** ویرایشگر مشترک کادر یک ناحیه: ۸ دستگیره، کشیدن کل کادر و به‌روزرسانی زنده. */
-export function RegionEditor({box, pageWidth, pageHeight, pageRef, disabled = false, ariaLabel,
-                              onChange, onCommit}: {
-  box: number[]; pageWidth: number; pageHeight: number;
-  pageRef: React.RefObject<HTMLDivElement | null>; disabled?: boolean; ariaLabel: string;
-  onChange: (box: number[]) => void; onCommit: (box: number[]) => void;
-}) {
-  type DragMode = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-  const drag = useRef<{mode: DragMode; x: number; y: number; box: number[]; moved: boolean} | null>(null);
-  const percent = (value: number, total: number) => `${Math.max(0, Math.min(100, (value / Math.max(1, total)) * 100))}%`;
-  const points: Array<{mode: DragMode; x: number; y: number; cursor: string}> = [
-    {mode: 'nw', x: 0, y: 0, cursor: 'nwse-resize'},
-    {mode: 'n', x: 0.5, y: 0, cursor: 'ns-resize'},
-    {mode: 'ne', x: 1, y: 0, cursor: 'nesw-resize'},
-    {mode: 'e', x: 1, y: 0.5, cursor: 'ew-resize'},
-    {mode: 'se', x: 1, y: 1, cursor: 'nwse-resize'},
-    {mode: 's', x: 0.5, y: 1, cursor: 'ns-resize'},
-    {mode: 'sw', x: 0, y: 1, cursor: 'nesw-resize'},
-    {mode: 'w', x: 0, y: 0.5, cursor: 'ew-resize'},
-  ];
-
-  const start = (mode: DragMode, event: React.PointerEvent) => {
-    if (disabled) return;
-    drag.current = {mode, x: event.clientX, y: event.clientY, box: [...box], moved: false};
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    event.stopPropagation();
-  };
-
-  const move = (event: React.PointerEvent) => {
-    const state = drag.current;
-    const rect = pageRef.current?.getBoundingClientRect();
-    if (!state || !rect || rect.width <= 0) return;
-    const dx = Math.round((event.clientX - state.x) * (pageWidth / rect.width));
-    const dy = Math.round((event.clientY - state.y) * (pageHeight / rect.height));
-    if (!state.moved && Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-    state.moved = true;
-    state.x = event.clientX; state.y = event.clientY;
-    let [left, top, right, bottom] = state.box;
-    if (state.mode === 'move') {
-      left += dx; right += dx; top += dy; bottom += dy;
-      const shiftX = left < 0 ? -left : (right > pageWidth ? pageWidth - right : 0);
-      const shiftY = top < 0 ? -top : (bottom > pageHeight ? pageHeight - bottom : 0);
-      left += shiftX; right += shiftX; top += shiftY; bottom += shiftY;
-    } else {
-      if (state.mode.includes('w')) left += dx;
-      if (state.mode.includes('e')) right += dx;
-      if (state.mode.includes('n')) top += dy;
-      if (state.mode.includes('s')) bottom += dy;
-      left = Math.max(0, Math.min(left, right - 8));
-      top = Math.max(0, Math.min(top, bottom - 8));
-      right = Math.max(left + 8, Math.min(right, pageWidth));
-      bottom = Math.max(top + 8, Math.min(bottom, pageHeight));
-    }
-    state.box = [left, top, right, bottom];
-    onChange(state.box);
-  };
-
-  const end = () => {
-    const state = drag.current;
-    drag.current = null;
-    if (state?.moved) onCommit(state.box);
-  };
-
-  return (
-    <>
-      <div
-        className="clean-region-editor"
-        role="group"
-        aria-label={ariaLabel}
-        style={{
-          left: percent(box[0], pageWidth), top: percent(box[1], pageHeight),
-          width: percent(box[2] - box[0], pageWidth), height: percent(box[3] - box[1], pageHeight),
-          cursor: disabled ? 'default' : 'move',
-        }}
-        onPointerDown={event => start('move', event)}
-        onPointerMove={move}
-        onPointerUp={() => window.setTimeout(end, 0)}
-        onClick={event => event.stopPropagation()}
-      >
-        <span className="clean-hotspot-tag">↔</span>
-      </div>
-      {points.map(point => {
-        const x = box[0] + (box[2] - box[0]) * point.x;
-        const y = box[1] + (box[3] - box[1]) * point.y;
-        return (
-          <span
-            key={point.mode}
-            className={`clean-handle clean-handle-${point.mode}`}
-            aria-label={`دستگیرهٔ ${point.mode}`}
-            style={{left: percent(x, pageWidth), top: percent(y, pageHeight), cursor: point.cursor}}
-            onPointerDown={event => start(point.mode, event)}
-            onPointerMove={move}
-            onPointerUp={() => window.setTimeout(end, 0)}
-          />
-        );
-      })}
-    </>
-  );
-}
+export {RegionEditor} from './RegionEditor';
 
 export function CleanCanvas({jobId, version, pageWidth, pageHeight, areas, disabled, onReclean, isOpen, onClose, onBoxSaved}: {
   jobId: string; version: number; pageWidth: number; pageHeight: number;
@@ -825,6 +728,11 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
   const [focusedLabel, setFocusedLabel] = useState<string | null>(null);
   // ویرایش کادرهای قرمز پیش‌نمایش OCR؛ همان area-overrides بک‌اند.
   const [regionEdit, setRegionEdit] = useState(false);
+  // ویرایش کادرهای آبی (خط) و قرمز (بالن) روی تصویر اصلی.
+  const [boxEdit, setBoxEdit] = useState(false);
+  const [boxFinishing, setBoxFinishing] = useState(false);
+  // «همین حالا ذخیره کن» ویرایشگر کادرها؛ با پایان ویرایش صدایش می‌زنیم.
+  const boxFlushRef = useRef<(() => Promise<void>) | null>(null);
   const [regionAreas, setRegionAreas] = useState<CleanArea[]>([]);
   const [regionPick, setRegionPick] = useState<number | null>(null);
   const [regionEdits, setRegionEdits] = useState<Record<number, number[]>>({});
@@ -960,12 +868,32 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
   useEffect(() => {
     if (!open) {
       setRegionEdit(false); setRegionPick(null); setRegionEdits({}); setRegionNote('');
+      setBoxEdit(false);
     }
   }, [open]);
 
   const regionBox = (area: CleanArea) => regionEdits[area.number]
     ?? (area.cleanBox && area.cleanBox.length === 4 ? area.cleanBox : null)
     ?? (area.area && area.area.length === 4 ? area.area : area.bbox);
+
+  /** پایان ویرایش کادرها: اول کادرهای ذخیره‌نشده نوشته می‌شوند، بعد تصویر داخل
+   * همین مودال با نسخهٔ تازه خوانده می‌شود؛ وگرنه پیش‌نمایشِ کش‌شدهٔ قبلی می‌ماند. */
+  const toggleBoxEdit = async () => {
+    if (!boxEdit) {
+      setBoxEdit(true);
+      setRegionEdit(false);
+      setRegionPick(null);
+      return;
+    }
+    const flush = boxFlushRef.current;
+    if (flush) {
+      setBoxFinishing(true);
+      await flush().catch(() => {});
+      setBoxFinishing(false);
+    }
+    setBoxEdit(false);
+    setRegionVersion(value => value + 1);
+  };
 
   const saveRegion = async (number: number, box: number[] | null) => {
     try {
@@ -1111,8 +1039,14 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
               <button type="button" onClick={zoomIn} disabled={zoom >= LAST_ZOOM - 1e-9} aria-label="بزرگ‌تر">+</button>
               {kind === 'ocr' && editableRegions && pageWidth > 0 && (
                 <button type="button" className={regionEdit ? 'ocr' : 'ghost'} aria-pressed={regionEdit}
-                  onClick={() => {setRegionEdit(value => !value); setRegionPick(null); setRegionNote('');}}>
+                  onClick={() => {setRegionEdit(value => !value); setRegionPick(null); setRegionNote(''); setBoxEdit(false);}}>
                   {regionEdit ? 'پایان ویرایش کادرها' : 'ویرایش کادرهای OCR'}
+                </button>
+              )}
+              {kind === 'ocr' && editableRegions && pageWidth > 0 && (
+                <button type="button" className={boxEdit ? 'ocr' : 'ghost'} aria-pressed={boxEdit}
+                  disabled={boxFinishing} onClick={() => void toggleBoxEdit()}>
+                  {boxEdit ? 'پایان ویرایش کادرها' : 'ویرایش کادرها'}
                 </button>
               )}
               <a href={fullUrl} download={downloadName ?? `${kind}.png`}>دانلود</a>
@@ -1120,11 +1054,6 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
             </span>
           </div>
           {tall && <p style={{color: '#f2c14e', fontSize: '13px', margin: '0 0 8px'}}>این صفحه بلند است؛ کل صفحه نمایش داده می‌شود. برای خواندن متن روی «+» بزنید یا روی تصویر کلیک کنید تا به عرض صفحه در بیاید.</p>}
-          <p className="modal-hint" aria-live="polite">
-            {zoom >= LAST_ZOOM
-              ? 'بالاترین پله (۲۰۰٪)'
-              : `${Math.round(zoom * 100)}٪ — کلیک روی تصویر: یک پله بالاتر`}
-          </p>
           {kind === 'ocr' && editableRegions && regionEdit && (
             <div className="ocr-region-toolbar" role="group" aria-label="ویرایش کادرهای OCR"
               onKeyDown={event => {
@@ -1159,6 +1088,16 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
             </div>
           )}
           <div className="modal-stage" ref={stageRef}>
+            {kind === 'ocr' && editableRegions && boxEdit ? (
+              <div style={{width: `${Math.round(zoom * 100)}%`, maxWidth: 'none', margin: '0 auto'}}>
+                <OcrBoxEditor jobId={jobId} imageSrc={`/api/jobs/${jobId}/source.img`} imageAlt={alt}
+                  onDirty={() => setRegionVersion(value => value + 1)}
+                  onFlushReady={flush => {
+                    boxFlushRef.current = flush;
+                    return () => {if (boxFlushRef.current === flush) boxFlushRef.current = null;};
+                  }} />
+              </div>
+            ) : (
             <div
               className="modal-image"
               role={regionEdit ? 'group' : 'button'}
@@ -1212,6 +1151,7 @@ function ImagePreview({jobId, kind, version, caption, alt, downloadName, aspect 
                 </div>
               )}
             </div>
+            )}
           </div>
         </Overlay>
       )}
@@ -1361,7 +1301,6 @@ export function App() {
     }
   });
 
-  const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
   const [initialBatchFiles, setInitialBatchFiles] = useState<File[]>([]);
@@ -3088,12 +3027,6 @@ export function App() {
 
       {dialog && <Dialog request={dialog} onClose={closeDialog} />}
 
-      <ProjectManagerModal
-        open={projectModalOpen}
-        activeProjectId={activeProjectId || undefined}
-        onClose={() => setProjectModalOpen(false)}
-        onSelectProject={handleSelectProject}
-      />
     </main>
   );
 }
