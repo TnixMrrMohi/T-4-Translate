@@ -92,3 +92,29 @@ def test_blank_bracket_vs_deleted_bracket_in_pipeline(tmp_path, monkeypatch):
         assert mask_arr[5:20, 25:40].any()
         # ناحیه ۳ اصلاً پاک نشده است
         assert not mask_arr[5:20, 45:60].any()
+
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    "raw_text, expected_ids, want_translations, want_unknown",
+    [
+        ("[1] سلام", {1}, {1: "سلام"}, []),
+        ("1. سلام", {1}, {1: "سلام"}, []),
+        ("1) سلام", {1}, {1: "سلام"}, []),
+        ("**1.** سلام", {1}, {1: "سلام"}, []),
+        ("**1)** سلام", {1}, {1: "سلام"}, []),
+        ("**[1]** سلام", {1}, {1: "سلام"}, []),
+        ("۱. سلام", {1}, {1: "سلام"}, []),
+        ("۱) سلام", {1}, {1: "سلام"}, []),
+        ("**۱.** سلام", {1}, {1: "سلام"}, []),
+        ("این ترجمه:\n1. اول\n2) دوم\n**3.** سوم", {1, 2, 3}, {1: "اول", 2: "دوم", 3: "سوم"}, []),
+        ("1. سلام\n۱۲. خط نامعتبر", {1}, {1: "سلام"}, [12]),
+        ("[1] ۱۲۳ تومان\nادامه خط", {1}, {1: "۱۲۳ تومان\nادامه خط"}, []),
+    ],
+)
+def test_parse_translation_multiformat_table(raw_text, expected_ids, want_translations, want_unknown):
+    res = parse_translation(raw_text, expected_ids)
+    assert res.translations == want_translations
+    assert sorted(res.unknown) == sorted(want_unknown)

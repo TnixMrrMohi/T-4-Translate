@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 
 _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩０１２３４５６７８９", "012345678901234567890123456789")
-_MARKER = re.compile(r"^\s*\[([0-9]{1,4})\]\s*(.*)$")
+_MARKER = re.compile(r"^\s*(?:\*{1,2})?(?:\[([0-9]{1,4})\]|([0-9]{1,4})[.)])(?:\*{1,2})?\s*(.*)$")
 # مدل ممکن است «(لحن: فریاد)» را از منبع تکرار کند؛ آن را از ترجمه حذف می‌کنیم.
 _TONE_PREFIX = re.compile(r"^\s*[\(\[]\s*لحن[^\)\]]*[\)\]]\s*")
 
@@ -29,7 +29,7 @@ def parse_translation(text: str, expected: set[int]) -> ParseResult:
     for line in text.splitlines():
         match = _MARKER.match(line.translate(_DIGITS))
         if match:
-            number = int(match.group(1))
+            number = int(match.group(1) or match.group(2))
             current = number if number in expected else None
             if current is None:
                 unknown.add(number)
@@ -37,8 +37,7 @@ def parse_translation(text: str, expected: set[int]) -> ParseResult:
             if current in raw_translations:
                 duplicates.add(current)
             # Preserve original Unicode text, including Persian digits in the translation.
-            end_of_marker = line.index(']') + 1
-            raw_translations[current] = _TONE_PREFIX.sub("", line[end_of_marker:].strip())
+            raw_translations[current] = _TONE_PREFIX.sub("", line[match.start(3):].strip())
         elif current is not None and line.strip():
             raw_translations[current] = (raw_translations[current] + '\n' + line.strip()).strip()
 
