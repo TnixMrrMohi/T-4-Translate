@@ -1015,11 +1015,18 @@ def translation_source(job_id: str, promo: str = "replace") -> dict:
     return response
 
 
+async def _get_translation_source_safe(job_id: str, promo: str) -> dict:
+    if (workspace_for(job_id) / "bubbles.json").exists():
+        return translation_source(job_id, promo)
+    async with _ocr_lock:
+        return translation_source(job_id, promo)
+
+
 @app.post("/api/jobs/{job_id}/translations")
 async def save_translation(job_id: str, body: TranslationInput) -> dict:
     started = time.perf_counter()
-    async with _ocr_lock:
-        source = translation_source(job_id, _check_promo(body.promo))
+    source = await _get_translation_source_safe(job_id, _check_promo(body.promo))
+    if True:
         if body.sourceRevision != source["revision"]:
             diagnostics.log_event(
                 "translations.save.rejected",
