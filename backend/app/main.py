@@ -859,6 +859,8 @@ class OcrBoxesInput(BaseModel):
 
     lines: dict[int, list[int] | None] = Field(default_factory=dict, max_length=ocr_geometry.MAX_LINES)
     blocks: dict[int, list[int] | None] = Field(default_factory=dict, max_length=ocr_geometry.MAX_LINES)
+    geometryRevision: str | None = None
+    overwrite: bool = False
 
 
 class CleanInput(BaseModel):
@@ -1408,6 +1410,10 @@ def save_clean_area(job_id: str, number: int, payload: AreaBoxInput) -> dict:
     if number not in by_number:
         raise HTTPException(404, "ناحیهٔ انتخاب‌شده در این کار وجود ندارد.")
     workspace = workspace_for(job_id)
+    if payload.geometryRevision is not None and not payload.overwrite:
+        current_rev = ocr_geometry.digest(workspace)
+        if payload.geometryRevision != current_rev:
+            raise HTTPException(409, "کادرهای این صفحه تغییر کرده‌اند؛ ابتدا نسخهٔ تازه را بارگذاری کنید.")
     state = get_job(job_id)
     boxes = area_overrides.read(workspace, int(state.get("width") or 0), int(state.get("height") or 0))
     if payload.box is None:
@@ -1441,6 +1447,10 @@ def ocr_boxes(job_id: str) -> dict:
     if len(lines) > 9999:
         raise HTTPException(400, "تعداد خطوط برای ویرایش کادر بیش از حد مجاز است.")
     workspace = workspace_for(job_id)
+    if payload.geometryRevision is not None and not payload.overwrite:
+        current_rev = ocr_geometry.digest(workspace)
+        if payload.geometryRevision != current_rev:
+            raise HTTPException(409, "کادرهای این صفحه تغییر کرده‌اند؛ ابتدا نسخهٔ تازه را بارگذاری کنید.")
     state = get_job(job_id)
     width, height = int(state.get("width") or 0), int(state.get("height") or 0)
     boxes = ocr_geometry.read(workspace, width, height)
@@ -1486,6 +1496,10 @@ def save_ocr_boxes(job_id: str, payload: OcrBoxesInput) -> dict:
     source = get_ocr(job_id)
     lines = source.get("lines") or []
     workspace = workspace_for(job_id)
+    if payload.geometryRevision is not None and not payload.overwrite:
+        current_rev = ocr_geometry.digest(workspace)
+        if payload.geometryRevision != current_rev:
+            raise HTTPException(409, "کادرهای این صفحه تغییر کرده‌اند؛ ابتدا نسخهٔ تازه را بارگذاری کنید.")
     state = get_job(job_id)
     width, height = int(state.get("width") or 0), int(state.get("height") or 0)
     boxes = ocr_geometry.read(workspace, width, height)
