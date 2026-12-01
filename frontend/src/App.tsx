@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {saveJobTranslation} from './translationFlow';
 import {createPortal} from 'react-dom';
 import {CompareSlider} from './CompareSlider';
 import {Overlay, useOverlayIsolation} from './Overlay';
@@ -1795,12 +1796,12 @@ export function App() {
     if (!job || !source || busy || loadingData) return;
     setBusy(true); setMessage('در حال ذخیرهٔ ترجمه…');
     try {
-      const response = await fetch(`/api/jobs/${job.jobId}/translations`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text: translation, sourceRevision: source.revision, promo: promoAction}),
+      const result = await saveJobTranslation({
+        jobId: job.jobId,
+        sourceRevision: source.revision,
+        text: translation,
+        promo: promoAction,
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'ذخیرهٔ ترجمه ناموفق بود.');
       const parts = [
         result.missing.length ? `ترجمه‌نشده: ${result.missing.join('، ')}` : '',
         result.duplicates.length ? `شمارهٔ تکراری (آخرین مورد ذخیره شد): ${result.duplicates.join('، ')}` : '',

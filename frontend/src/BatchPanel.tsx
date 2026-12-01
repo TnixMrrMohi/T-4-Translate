@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {saveJobTranslation, TranslationSaveError} from './translationFlow';
 import {ChapterPage} from './ChapterPage';
 import {ChapterCreateModal} from './ChapterCreateModal';
 import {FontSelect} from './FontSelect';
@@ -82,12 +83,12 @@ export function buildBatchText(pages: BatchPage[]): string {
 /** متن ترجمه‌شده را بر اساس تیتر صفحه‌ها (=== 001 | name ===) تکه می‌کند. */
 /** ترجمهٔ یک صفحه را با نسخهٔ منبعش می‌فرستد؛ در صورت ۴۰۹ خطا را به بالاتر پرتاب می‌کند. */
 async function savePageTranslation(page: BatchPage, text: string, promo: string): Promise<any> {
-  const res = await call(`/api/jobs/${page.jobId}/translations`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({sourceRevision: page.revision, text, promo}),
-  }, 'ذخیرهٔ ترجمه');
-  return await res.json().catch(() => ({}));
+  return await saveJobTranslation({
+    jobId: page.jobId,
+    sourceRevision: page.revision,
+    text,
+    promo,
+  });
 }
 
 /** صفحه‌هایی که کادرشان عوض نشده: ترجمهشان ذخیره می‌شود ولی پاک‌سازی/درج نمی‌شوند. */
@@ -2352,7 +2353,7 @@ export function BatchPanel({
         markGeometry(page.jobId, false);
         ok += 1;
       } catch (error) {
-        if (error instanceof HttpError && error.status === 409) {
+        if ((error instanceof HttpError || error instanceof TranslationSaveError) && error.status === 409) {
           setConflictPage({page, index});
           update(index, {state: 'failed', error: 'منبع ترجمه این صفحه عوض شده است؛ متن را مرور و دوباره ذخیره کنید.'});
         } else {
