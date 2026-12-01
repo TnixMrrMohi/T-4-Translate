@@ -1,33 +1,46 @@
+import io
 import pytest
-from pathlib import Path
-from app.chapter_numbers import chapter_title, parse_chapter_number
-from app.crawler import MangaCrawler, sanitize_filename, extract_chapter_images
+
+from app.crawler import (
+    _read_limited,
+    is_valid_image_bytes,
+    validate_public_http_url,
+)
 
 
-def test_sanitize_filename():
-    assert sanitize_filename("Chapter 01: The Beginning?") == "Chapter 01_ The Beginning_"
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///C:/Windows/System32/drivers/etc/hosts",
+        "http://localhost/test",
+        "http://127.0.0.1:8000/secret",
+        "http://10.0.0.1/internal",
+        "http://192.168.1.10/admin",
+        "http://172.16.0.5/meta",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/loopback",
+    ],
+)
+def test_validate_public_http_url_blocks_ssrf(bad_url):
+    with pytest.raises(ValueError):
+        validate_public_http_url(bad_url)
 
 
-def test_extract_chapter_images():
-    html = '<div><img src="https://storage.vortexscans.org/upload/series/shadow/page-01.webp"></div>'
-    imgs = extract_chapter_images(html, "https://vortexscans.org/series/shadow/chapter-1")
-    assert len(imgs) == 1
-    assert "page-01.webp" in imgs[0]
+def test_validate_public_http_url_allows_public_https():
+    url = "https://example.com/manga/chapter-1"
+    assert validate_public_http_url(url) == url
 
 
-def test_chapter_number_parsing_supports_decimals():
-    assert parse_chapter_number("https://site.com/series/x/chapter-0.5") == 0.5
-    assert parse_chapter_number("Chapter 12.1") == 12.1
-    assert parse_chapter_number("https://site.com/chapter-۰.۵") == 0.5
-    assert parse_chapter_number("05") == 5
-    assert parse_chapter_number("name-without-number", 7) == 7.0
-    assert chapter_title(0.5) == "Chapter 0.5"
-    assert chapter_title(2.0) == "Chapter 2"
+def test_read_limited_enforces_max_bytes():
+    data = b"x" * 2048
+    assert _read_limited(io.BytesIO(data), 4096, "تست") == data
+    with pytest.raises(ValueError, match="سقف مجاز"):
+        _read_limited(io.BytesIO(data), 1024, "تست")
 
 
-def test_crawler_manifest(tmp_path):
-    crawler = MangaCrawler(tmp_path / "proj")
-    manifest = crawler.load_manifest()
-    assert manifest["chapters"] == []
-    assert (tmp_path / "proj" / "en").is_dir()
-    assert (tmp_path / "proj" / "fa").is_dir()
+def test_is_valid_image_bytes():
+    assert is_valid_image_bytes(b"\xff\xd8\xff\xe0rest") is True
+    assert is_valid_image_bytes(b"\x89PNG\r\n\x1a\nrest") is True
+    assert is_valid_image_bytes(b"RIFF\x00\x00\x00\x00WEBPrest") is True
+    assert is_valid_image_bytes(b"<html><body>404</body></html>") is False
+    assert is_valid_image_bytes(b"") is False

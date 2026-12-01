@@ -11,6 +11,7 @@ Downloads chapters, builds per-project manifest.json, and arranges folders as:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import re
@@ -36,11 +37,62 @@ DEFAULT_HEADERS = {
 from app.projects import sanitize_filename
 
 
-def fetch_html(url: str, timeout: int = 15) -> str:
-    """Fetch web page HTML content."""
+MAX_HTML_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def validate_public_http_url(url: str) -> str:
+    """Ensure URL uses http/https and does not target localhost or private/link-local IPs."""
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("فقط آدرس‌های http و https مجاز هستند.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "::1") or host.endswith(".localhost"):
+        raise ValueError("دسترسی به آدرس‌های محلی یا خصوصی مجاز نیست.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError("دسترسی به آدرس‌های محلی یا خصوصی مجاز نیست.")
+    except ValueError as exc:
+        if "مجاز نیست" in str(exc):
+            raise
+    return url
+
+
+def _read_limited(resp: Any, max_bytes: int, label: str) -> bytes:
+    """Read response in chunks and abort if it exceeds max_bytes."""
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"حجم {label} از سقف مجاز ({max_bytes // (1024 * 1024)} مگابایت) بیشتر است.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def is_valid_image_bytes(data: bytes) -> bool:
+    """Verify JPEG, PNG, or WebP magic bytes."""
+    if len(data) < 4:
+        return False
+    if data.startswith(b"\xff\xd8"):
+        return True
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def fetch_html(url: str, timeout: int = 15, max_bytes: int = MAX_HTML_BYTES) -> str:
+    """Fetch web page HTML content with SSRF and size limits."""
+    validate_public_http_url(url)
     req = urllib.request.Request(url, headers=DEFAULT_HEADERS)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="ignore")
+        return _read_limited(resp, max_bytes, "صفحه").decode("utf-8", errors="ignore")
 
 
 def _site_rule(page_url: str) -> Optional[dict]:
@@ -406,14 +458,17 @@ class MangaCrawler:
                     })
 
                 try:
+                    validate_public_http_url(img_url)
                     headers = dict(DEFAULT_HEADERS)
                     # Add Referer for manga CDN protections (e.g. wp-content or cdn)
                     parsed_u = urllib.parse.urlparse(chapter.get("url") or img_url)
                     headers["Referer"] = f"{parsed_u.scheme}://{parsed_u.netloc}/"
                     req = urllib.request.Request(img_url, headers=headers)
                     with urllib.request.urlopen(req, timeout=20) as resp:
-                        content = resp.read()
-                        dest.write_bytes(content)
+                        content = _read_limited(resp, MAX_IMAGE_BYTES, "تصویر")
+                    if not is_valid_image_bytes(content):
+                        raise ValueError("فایل دریافت‌شده تصویر معتبر نیست (فرمت ناشناخته).")
+                    dest.write_bytes(content)
                     total_downloaded += 1
                     self.log(f"تصویر دانلود شد: {ch_title} / {raw_name} ({len(content)} بایت)")
                 except Exception as exc:
