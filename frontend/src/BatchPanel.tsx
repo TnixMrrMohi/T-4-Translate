@@ -650,55 +650,65 @@ function BatchOcrModal({
           {(kind === 'clean' || kind === 'render') && (
             <div className="manual-toolbar" style={{margin: '0 8px', padding: '2px 8px', display: 'inline-flex'}} role="toolbar" aria-label="ابزارهای ترمیم دستی در بزرگ‌نمایی">
               <span className="manual-toolbar-label">ترمیم دستی:</span>
-              <button
-                type="button"
-                className={`ghost small ${modalTool === 'brush' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setModalTool(modalTool === 'brush' ? 'none' : 'brush');
-                  setModalSelection(null);
-                  setModalClearSignal(c => c + 1);
-                }}
-                title="قلم‌موی موضعی"
-              >
-                🖌️ قلم‌مو
-              </button>
-              <button
-                type="button"
-                className={`ghost small ${modalTool === 'box' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setModalTool(modalTool === 'box' ? 'none' : 'box');
-                  setModalSelection(null);
-                  setModalClearSignal(c => c + 1);
-                }}
-                title="کادر انتخابی"
-              >
-                🔲 کادر انتخابی
-              </button>
-              <button
-                type="button"
-                className={`ghost small ${modalTool === 'patch' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setModalTool(modalTool === 'patch' ? 'none' : 'patch');
-                  setModalSelection(null);
-                  setModalClearSignal(c => c + 1);
-                }}
-                title="الگوبرداری از یک کادر تمیز و الصاق روی واترمارک/متن"
-              >
-                🩹 وصله (الگوبرداری)
-              </button>
-              <button
-                type="button"
-                className={`ghost small ${modalTool === 'text' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setModalTool(modalTool === 'text' ? 'none' : 'text');
-                  setModalSelection(null);
-                  setModalClearSignal(c => c + 1);
-                }}
-                title="درج دستی متن فارسی"
-              >
-                ✍️ درج متن
-              </button>
-              {modalTool === 'brush' && (
+              {!modalBusy && !modalSelection && (
+                <>
+                  {(modalTool === 'none' || modalTool === 'brush') && (
+                    <button
+                      type="button"
+                      className={`ghost small ${modalTool === 'brush' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setModalTool(modalTool === 'brush' ? 'none' : 'brush');
+                        setModalSelection(null);
+                        setModalClearSignal(c => c + 1);
+                      }}
+                      title="قلم‌موی موضعی"
+                    >
+                      🖌️ قلم‌مو
+                    </button>
+                  )}
+                  {(modalTool === 'none' || modalTool === 'box') && (
+                    <button
+                      type="button"
+                      className={`ghost small ${modalTool === 'box' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setModalTool(modalTool === 'box' ? 'none' : 'box');
+                        setModalSelection(null);
+                        setModalClearSignal(c => c + 1);
+                      }}
+                      title="کادر انتخابی"
+                    >
+                      🔲 کادر انتخابی
+                    </button>
+                  )}
+                  {(modalTool === 'none' || modalTool === 'patch') && (
+                    <button
+                      type="button"
+                      className={`ghost small ${modalTool === 'patch' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setModalTool(modalTool === 'patch' ? 'none' : 'patch');
+                        setModalSelection(null);
+                        setModalClearSignal(c => c + 1);
+                      }}
+                      title="الگوبرداری از یک کادر تمیز و الصاق روی واترمارک/متن"
+                    >
+                      🩹 وصله (الگوبرداری)
+                    </button>
+                  )}
+                  {(modalTool === 'none' || modalTool === 'text') && (
+                    <button
+                      type="button"
+                      className={`ghost small ${modalTool === 'text' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setModalTool(modalTool === 'text' ? 'none' : 'text');
+                        setModalSelection(null);
+                        setModalClearSignal(c => c + 1);
+                      }}
+                      title="درج دستی متن فارسی"
+                    >
+                      ✍️ درج متن
+                    </button>
+                  )}
+                  {modalTool === 'brush' && (
                 <label className="manual-brush-slider">
                   اندازه:
                   <input
@@ -759,7 +769,9 @@ function BatchOcrModal({
                   </button>
                 </div>
               )}
-              {modalSelection && (
+                </>
+              )}
+              {!modalBusy && modalSelection && (
                 <div className="manual-action-pill">
                   <span style={{fontSize: '12px', color: '#00ffcc', fontWeight: 600}}>
                     {modalSelection.pageName || 'ناحیه انتخاب‌شده'}:
@@ -786,18 +798,6 @@ function BatchOcrModal({
                     ✕ لغو
                   </button>
                 </div>
-              )}
-              {modalTool !== 'none' && (
-                <button
-                  type="button"
-                  className="ghost small"
-                  onClick={handleModalUndo}
-                  disabled={modalBusy}
-                  title="بازگردانی آخرین تغییر پاک‌سازی"
-                  style={{padding: '3px 8px', fontSize: '12px'}}
-                >
-                  ↩️ Undo
-                </button>
               )}
               {modalStatus && (
                 <span style={{fontSize: '11px', color: '#00ffcc', marginInlineStart: '6px'}}>
@@ -946,6 +946,7 @@ export function BatchPanel({
   const cancel = useRef(false);
   const runJobIdsRef = useRef<string[]>([]);
   const [conflictPage, setConflictPage] = useState<{page: BatchPage; index: number} | null>(null);
+  const [cleanPreviewOpen, setCleanPreviewOpen] = useState(false);
   const currentRunningJobId = useRef<string | null>(null);
   const [cancelPending, setCancelPending] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
@@ -4249,8 +4250,11 @@ export function BatchPanel({
                         className="ocr"
                         disabled={busy !== null || (needsTranslation && !translated.trim())}
                         onClick={() => {
+                          const alreadyCleaned = pages.length > 0 && pages.every(p => p.state === 'done');
                           setBatchStep(3);
-                          void run(undefined, 'clean');
+                          if (!alreadyCleaned) {
+                            void run(undefined, 'clean');
+                          }
                         }}
                       >
                         ذخیرهٔ ترجمه و ادامه ←
@@ -4414,10 +4418,18 @@ export function BatchPanel({
 
               {pages.length > 0 && (
                 <div className="clean-preview-wrap">
-                  <div className="clean-preview-header">
+                  <div className="clean-preview-header" style={{display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap'}}>
                     <button
                       type="button"
-                      className="ghost small"
+                      className="batch-btn-compact ghost"
+                      onClick={() => setCleanPreviewOpen(v => !v)}
+                      aria-expanded={cleanPreviewOpen}
+                    >
+                      {cleanPreviewOpen ? '▼ بستن پیش‌نمایش لایو' : '◀ مشاهدهٔ تصویر لایو'}
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
                       onClick={() => {
                         setPreviewModalKind('clean');
                         setPreviewModalOpen(true);
@@ -4428,6 +4440,7 @@ export function BatchPanel({
                       بزرگ‌نمایی تصویر 🔍
                     </button>
                   </div>
+                  {cleanPreviewOpen && (
                   <div
                     className="clean-stream-zoom40"
                     tabIndex={0}
@@ -4472,6 +4485,7 @@ export function BatchPanel({
                       </div>
                     ))}
                   </div>
+                  )}
                 </div>
               )}
 

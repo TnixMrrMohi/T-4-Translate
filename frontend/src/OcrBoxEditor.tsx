@@ -422,11 +422,6 @@ export function OcrBoxEditor({jobId, imageSrc, imageAlt = '', width: widthProp =
                 <>
                   <b>خط {fa(selectedLine.number)}</b>
                   <span className="ocr-box-text" title={selectedLine.text}>{selectedLine.text || '(بدون متن)'}</span>
-                  {overridden[selectedLine.number] && (
-                    <button type="button" className="ghost small" onClick={() => queueLine(selectedLine.number, null)}>
-                      بازگشت به خودکار
-                    </button>
-                  )}
                 </>
               )}
               {selected?.kind === 'block' && <b>ناحیهٔ {fa(selected.number)}</b>}
