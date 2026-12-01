@@ -1564,13 +1564,35 @@ export function BatchPanel({
       // ذخیرهٔ خراب نادیده گرفته می‌شود.
     }
   }, []);
+  const quotaWarnedRef = useRef(false);
   useEffect(() => {
     if (!restored.current) return;
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({pages, translated, files: outFiles, promo: promoAction, filterSlanted}));
-    } catch {
-      // حافظهٔ مرورگر پر یا بسته است.
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify({pages, translated, files: outFiles, promo: promoAction, filterSlanted}));
+      } catch (err) {
+        if (err instanceof DOMException && (err.name === 'QuotaExceededError' || err.code === 22)) {
+          try {
+            localStorage.setItem(
+              STORE_KEY,
+              JSON.stringify({
+                pages: pages.map(p => ({page: p.page, jobId: p.jobId, name: p.name})),
+                translated,
+                promo: promoAction,
+                filterSlanted,
+              }),
+            );
+          } catch {
+            // حافظهٔ مرورگر کاملاً پر است.
+          }
+          if (!quotaWarnedRef.current) {
+            quotaWarnedRef.current = true;
+            setMessage('حافظهٔ موقت مرورگر پر شده است؛ فقط متن ترجمه و شناسه‌ها ذخیره شدند.');
+          }
+        }
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
   }, [pages, translated, outFiles, promoAction, filterSlanted]);
 
   const doReset = async () => {

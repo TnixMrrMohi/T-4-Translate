@@ -977,4 +977,34 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     });
     expect(translationPostCount).toBe(1);
   });
+
+  it('ذخیرهٔ خودکار localStorage هنگام تایپ سریع debounce می‌شود', async () => {
+    mockProjectApi([
+      {page: 1, name: '1.png', jobId: 'j_deb', revision: 'r1', text: '[1] Hello', state: 'extracted'},
+    ]);
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
+
+    const faTextarea = await screen.findByLabelText('متن ترجمه‌شده (فارسی)');
+    setItemSpy.mockClear();
+
+    fireEvent.change(faTextarea, {target: {value: 'تست ۱'}});
+    fireEvent.change(faTextarea, {target: {value: 'تست ۱۲'}});
+    fireEvent.change(faTextarea, {target: {value: 'تست ۱۲۳'}});
+
+    // بلافاصله بعد از تایپ سریع هنوز نباید نوشته باشد
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    // بعد از گذشت پنجرهٔ debounce (600ms) حداکثر یک بار نوشته می‌شود
+    await waitFor(
+      () => {
+        expect(setItemSpy).toHaveBeenCalledTimes(1);
+      },
+      {timeout: 1500},
+    );
+    setItemSpy.mockRestore();
+  });
 });
