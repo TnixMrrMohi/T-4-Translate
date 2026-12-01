@@ -33,10 +33,7 @@ DEFAULT_HEADERS = {
 }
 
 
-def sanitize_filename(name: str) -> str:
-    """Replaces unsafe filename characters."""
-    sanitized = re.sub(r'[\\/:*?"<>|]', "_", name).strip()
-    return sanitized or "Chapter"
+from app.projects import sanitize_filename
 
 
 def fetch_html(url: str, timeout: int = 15) -> str:

@@ -449,4 +449,28 @@ def test_concurrent_create_chapter_preserves_both_in_manifest(temp_data_dir):
     assert nums == [1, 2]
 
 
+def test_sanitize_project_and_chapter_names_windows_safe(temp_data_dir):
+    pm = ProjectManager(data_dir=temp_data_dir)
+
+    p_con = pm.create_project(name="CON")
+    assert p_con["name"] == "CON"
+    assert Path(p_con["storagePath"]).name == "_CON"
+
+    p_colon = pm.create_project(name="a:b")
+    p_star = pm.create_project(name="a*b")
+    assert p_colon["name"] == "a:b"
+    assert p_star["name"] == "a*b"
+    assert p_colon["storagePath"] != p_star["storagePath"]
+
+    p_dot = pm.create_project(name="فصل. ")
+    assert p_dot["name"] == "فصل."
+    assert Path(p_dot["storagePath"]).name == "فصل"
+
+    ch1 = pm.create_chapter(p_dot["id"], name="فصل تکراری", chapter_number=1)
+    ch2 = pm.create_chapter(p_dot["id"], name="فصل تکراری", chapter_number=2)
+    assert ch1["sourcePath"] != ch2["sourcePath"]
+    assert Path(ch1["sourcePath"]).name.startswith("01-")
+    assert Path(ch2["sourcePath"]).name.startswith("02-")
+
+
 

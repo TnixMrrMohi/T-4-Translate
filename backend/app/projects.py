@@ -18,6 +18,26 @@ def natural_sort_key(s: str) -> List[Any]:
 
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff'}
 
+_WIN_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def sanitize_filename(name: str, default: str = "Untitled", max_len: int = 60) -> str:
+    """Sanitize a file or directory name safely for Windows & Unicode (including Persian)."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name or ""))
+    cleaned = cleaned.strip(" .\t\r\n")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].strip(" .\t\r\n")
+    if not cleaned:
+        return default
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
+    return cleaned
+
 
 class ProjectManager:
     def __init__(self, data_dir: Optional[Path] = None):
@@ -62,7 +82,7 @@ class ProjectManager:
 
     def get_storage_path(self, project_name: str) -> Path:
         """Returns the canonical root directory on disk for this project's manhwa assets: manhwa/<safe_name>/"""
-        safe = re.sub(r'[\\/:*?"<>|]', "_", project_name).strip() or "Untitled"
+        safe = sanitize_filename(project_name, default="Untitled")
         p = self.manhwa_dir / safe
         p.mkdir(parents=True, exist_ok=True)
         (p / "en").mkdir(parents=True, exist_ok=True)
@@ -178,7 +198,7 @@ class ProjectManager:
                 current_manifest = {}
 
         name = project_name or current_manifest.get("name") or project_id
-        storage_root = self.get_storage_path(name)
+        storage_root = self._find_manhwa_dir_by_project_id(project_id) or self.get_storage_path(name)
         en_root = storage_root / "en"
         fa_root = storage_root / "fa"
 
@@ -427,8 +447,14 @@ class ProjectManager:
         clean_name = name.strip() if name and name.strip() else f"پروژه {uuid.uuid4().hex[:6]}"
         project_id = f"proj_{uuid.uuid4().hex[:10]}"
 
-        # Ensure project storage root (manhwa/<clean_name>/) with en/, fa/, and .t4/ exists physically on disk
-        manhwa_root = self.get_storage_path(clean_name)
+        # Ensure project storage root (manhwa/<safe_name>/) with en/, fa/, and .t4/ exists physically on disk
+        base_safe = sanitize_filename(clean_name, default="Untitled")
+        candidate = base_safe
+        suffix = 2
+        while (self.manhwa_dir / candidate).exists():
+            candidate = f"{base_safe}-{suffix}"
+            suffix += 1
+        manhwa_root = self.manhwa_dir / candidate
         manhwa_root.mkdir(parents=True, exist_ok=True)
         en_root = manhwa_root / "en"
         en_root.mkdir(parents=True, exist_ok=True)
@@ -616,8 +642,11 @@ class ProjectManager:
 
         # Ensure en and fa folders exist on disk for this chapter if project has storagePath
         manhwa_root = self.get_storage_path(manifest.get("name") or project_id)
-        en_folder = manhwa_root / "en" / name
-        fa_folder = manhwa_root / "fa" / name
+        safe_ch_name = sanitize_filename(name, default="Chapter")
+        nn = f"{int(chapter_number):02d}" if chapter_number is not None else "00"
+        folder_name = f"{nn}-{safe_ch_name}"
+        en_folder = manhwa_root / "en" / folder_name
+        fa_folder = manhwa_root / "fa" / folder_name
         en_folder.mkdir(parents=True, exist_ok=True)
         fa_folder.mkdir(parents=True, exist_ok=True)
 
@@ -763,7 +792,12 @@ class ProjectManager:
                     root_resolved = manhwa_root.resolve()
                 except Exception:
                     root_resolved = None
-                for folder in (manhwa_root / "en" / ch_name, manhwa_root / "fa" / ch_name):
+                folders_to_remove = [manhwa_root / "en" / ch_name, manhwa_root / "fa" / ch_name]
+                if ch_data.get("sourcePath"):
+                    src_p = Path(ch_data["sourcePath"])
+                    folders_to_remove.append(src_p)
+                    folders_to_remove.append(manhwa_root / "fa" / src_p.name)
+                for folder in folders_to_remove:
                     try:
                         resolved = folder.resolve()
                         inside_root = root_resolved is not None and root_resolved in resolved.parents
