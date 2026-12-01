@@ -31,6 +31,24 @@ def test_bundled_vazirmatn_is_always_listed():
     assert any(font["bundled"] and "Vazirmatn" in font["family"] for font in listed)
 
 
+def test_library_keeps_only_fonts_of_bubble_types(tmp_path, monkeypatch):
+    """فقط فونت‌های فهرست هر نوع بالن در کتابخانه می‌مانند؛ بقیهٔ آرشیو حذف می‌شود."""
+    monkeypatch.setenv("T4_DATA_DIR", str(tmp_path))
+    bundled = [font for font in fonts.list_fonts() if font["bundled"]]
+    ids = {font["id"] for font in bundled}
+    # نمونه‌هایی از هر ده دسته
+    assert {"0 Koodak Bold", "0 Roya Bold", "B Elm Italic", "B Morvarid_0", "B Esfehan Bold",
+            "AFSANEH", "B Siavash_0", "A KORDi", "Mj_Parand_0", "B Kourosh_0",
+            "Mj_Liner Print-out_0", "Persian-Jadid pc"} <= ids
+    # فونت‌هایی که هیچ نوع بالنی نمی‌خواهد
+    for dropped in ("IranNastaliq", "0 Traffic", "B Mitra", "DecoType Naskh Variants",
+                    "Kaghaz Alef Bold", "Lalezar-Regular"):
+        assert dropped not in ids
+    # وزیرمتن فونت جانشین است و همیشه می‌ماند.
+    assert any(fonts.normalize(font["family"]).startswith("vazirmatn") for font in bundled)
+    assert len(bundled) <= 40
+
+
 def test_every_type_resolves_to_something(tmp_path, monkeypatch):
     """هیچ دسته‌ای بدون فونت نمی‌ماند؛ فونت پیشنهادی PDF استفاده می‌شود."""
     monkeypatch.setenv("T4_DATA_DIR", str(tmp_path))

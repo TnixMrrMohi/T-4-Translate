@@ -29,6 +29,8 @@ Image.MAX_IMAGE_PIXELS = 250_000_000
 
 # نام فونت‌ها همان نام‌های PDF است؛ حتی اگر فونت نصب نباشد نگه داشته می‌شود تا
 # رابط بتواند «پیشنهاد» را نشان دهد و در مرحلهٔ بعد با فونت‌های موجود جایگزین شود.
+# همین فهرست‌ها در همان حال «کتابخانهٔ فونت» برنامه‌اند: `fonts.list_fonts` فقط فونت‌هایی
+# را نگه می‌دارد که در یکی از این فهرست‌ها آمده باشند، تا فهرست انتخاب فونت شلوغ نشود.
 BUBBLE_TYPES: dict[str, dict] = {
     "speech": {
         "tone": "گفت‌وگوی معمولی",
@@ -97,15 +99,14 @@ BUBBLE_TYPES: dict[str, dict] = {
         "tone": "متن توضیحی، زمزمه یا سیستم",
         "label": "متن بیرون بالن",
         "description": "توضیحی، زمزمه، متن سیستم یا متن تکنیک — بالنی ندارد و روی تصویر یا فضای سفید می‌نشیند.",
-        "fonts": ["Vazirmatn", "Beirut", "Farnaz", "Narm", "Liner", "Jadid", "Mehr", "Dast Nevis", "Kamran",
-                  "Amin", "Esfehan", "Kaghaz", "Sina", "Yekan", "Dima Abdi", "Mj_Moshfegh"],
+        "fonts": ["Beirut", "Farnaz", "Narm", "Liner", "Jadid", "Mehr"],
         "style": {"bold": False, "italic": False, "stroke": "none", "shadow": False},
         "variants": {
-            "outside_narration": {"label": "توضیحی", "fonts": ["Vazirmatn", "Beirut", "Farnaz", "Narm", "Liner", "Jadid", "Mehr"]},
-            "outside_whisper": {"label": "زمزمه", "fonts": ["Dast Nevis", "Mehr", "Kamran", "Mj_Parand"],
+            "outside_narration": {"label": "توضیحی", "fonts": ["Beirut", "Farnaz", "Narm", "Liner", "Jadid", "Mehr"]},
+            "outside_whisper": {"label": "زمزمه", "fonts": ["Mehr", "Mj_Parand"],
                                 "style": {"stroke": "white", "shadow": True}},
-            "system": {"label": "متن سیستم", "fonts": ["Vazirmatn", "Amin", "Esfehan", "Farnaz", "Beirut", "Liner", "Kaghaz", "Sina", "Yekan"]},
-            "technique": {"label": "متن تکنیک", "fonts": ["Kaghaz", "Farnaz", "Dima Abdi", "Mj_Moshfegh", "Sina", "Afsaneh"]},
+            "system": {"label": "متن سیستم", "fonts": ["Farnaz", "Beirut", "Liner", "Yekan"]},
+            "technique": {"label": "متن تکنیک", "fonts": ["Farnaz", "Afsaneh"]},
         },
     },
     "promo": {

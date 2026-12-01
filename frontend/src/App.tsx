@@ -3,6 +3,8 @@ import {createPortal} from 'react-dom';
 import {CompareSlider} from './CompareSlider';
 import {Overlay, useOverlayIsolation} from './Overlay';
 import {TextLayoutEditor} from './TextLayoutEditor';
+import {persianFontName} from './fontName';
+import {fontCssFamily, loadFont} from './fontFace';
 import SystemPanel from './SystemPanel';
 import {BatchPanel} from './BatchPanel';
 import {ProjectManagerModal} from './ProjectManagerModal';
@@ -91,6 +93,12 @@ type FontType = {
   bundled: boolean;
 };
 type FontsDoc = {fonts: FontEntry[]; types: FontType[]};
+
+/** نام فارسیِ فونت واقعیِ هر نوع بالن؛ فونت ناشناخته همان نام لاتین را نگه می‌دارد. */
+function fontTypeName(item: FontType): string {
+  if (!item.resolvedId && !item.resolved) return '—';
+  return persianFontName({id: item.resolvedId, name: item.resolved, family: item.resolvedFamily});
+}
 
 /** دستور ترجمه که همراه متن شماره‌گذاری‌شده کپی می‌شود. */
 /** قاعدهٔ متن تبلیغاتی که به پرامپت اضافه می‌شود. */
@@ -2209,6 +2217,13 @@ export function App() {
     if (step === 4 && job) void loadFonts();
   }, [step, job]);
 
+  // فونت واقعیِ هر نوع بالن ثبت می‌شود تا نامش با خودِ همان فونت نوشته شود.
+  useEffect(() => {
+    for (const item of fontsDoc?.types ?? []) {
+      if (item.resolvedId) void loadFont(item.resolvedId);
+    }
+  }, [fontsDoc]);
+
   // چیدمان متن‌ها هم با ورود به مرحلهٔ ۴ (و بعد از هر پاک‌سازی) تازه می‌شود.
   useEffect(() => {
     if (step === 4 && job && cleanVersion > 0) void loadLayout(job.jobId);
@@ -2975,22 +2990,22 @@ export function App() {
                     <details className="clean-under font-types-details">
                       <summary>فونت هر نوع بالن</summary>
                       <ul className="font-types">
-                        {fontsDoc.types.map(item => (
-                          <li key={item.kind} className={`font-type${item.fallback ? ' is-fallback' : ''}`}>
-                            <span className="font-type-kind">{item.label}</span>
-                            <span className="font-type-name">
-                              {item.resolved ?? '—'}
-                              {item.fallback && <span className="font-type-tag">جانشین</span>}
-                            </span>
-                            <span
-                              className="font-type-sample"
-                              style={item.bundled && item.resolvedCss ? {fontFamily: `'${item.resolvedCss}'`} : undefined}
-                              dir="rtl"
-                            >
-                              نمونهٔ متن فارسی
-                            </span>
-                          </li>
-                        ))}
+                        {fontsDoc.types.map(item => {
+                          // نام و نمونهٔ متن با خودِ فونتِ همین دسته کشیده می‌شوند.
+                          const face = item.resolvedId ? {fontFamily: fontCssFamily(item.resolvedId)} : undefined;
+                          return (
+                            <li key={item.kind} className={`font-type${item.fallback ? ' is-fallback' : ''}`}>
+                              <span className="font-type-kind">{item.label}</span>
+                              <span className="font-type-name" style={face}>
+                                {fontTypeName(item)}
+                                {item.fallback && <span className="font-type-tag">جانشین</span>}
+                              </span>
+                              <span className="font-type-sample" style={face} dir="rtl">
+                                نمونهٔ متن فارسی
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </details>
                   )}

@@ -876,12 +876,31 @@ button:disabled{cursor:default}
 }
 
 .manual-text-select {
+  width: 150px;
+  font-size: 0.82rem;
+  color: #f5f3ff;
+}
+.manual-text-select .font-select-button {
   padding: 3px 8px;
+  min-height: 28px;
   font-size: 0.82rem;
   background: #1e1533;
   color: #f5f3ff;
   border: 1px solid rgba(168, 85, 247, 0.4);
   border-radius: 4px;
+}
+.manual-text-select .font-select-value {
+  font-size: 15px;
+  color: #f5f3ff;
+}
+.manual-text-select .font-select-menu {
+  background: #150e26;
+  border-color: rgba(168, 85, 247, 0.5);
+}
+.manual-text-select .font-select-option {
+  font-size: 15px;
+  padding: 5px 8px;
+  color: #f5f3ff;
 }
 
 .manual-text-size-val {
@@ -2367,3 +2386,36 @@ button:disabled{cursor:default}
   height: auto !important;
   display: block;
 }
+
+/* --- انتخاب‌گر فونت: نام فارسی هر فونت با خودِ همان فونت نوشته می‌شود --- */
+/* <select> مرورگر گزینه‌ها را با فونت خودشان رندر نمی‌کند؛ این فهرست با دکمه‌های
+   واقعی ساخته شده تا هر نام با فونت اصلی‌اش دیده شود. */
+.font-select{position:relative;width:100%;min-width:0}
+.font-select-button{display:flex;align-items:center;gap:8px;width:100%;min-width:0;font:inherit;font-size:13px;font-weight:normal;padding:7px 10px;border-radius:9px;border:1px solid #ffffff26;background:#050505;color:#e8fbf7;text-align:start;opacity:1;cursor:pointer}
+.font-select-button:hover:not(:disabled){border-color:#00ffcc66}
+.font-select-button:focus-visible{outline:2px solid #00ffcc;outline-offset:1px}
+.font-select-button:disabled{opacity:.5;cursor:default}
+.font-select-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:17px;line-height:1.8;color:#e8fbf7}
+.font-select-caret{flex:0 0 auto;color:#7d9294;font-size:11px}
+.font-select-menu{position:absolute;z-index:40;top:calc(100% + 4px);inset-inline-start:0;width:100%;max-height:320px;overflow-y:auto;margin:0;padding:4px;list-style:none;background:#0a1416;border:1px solid #00ffcc66;border-radius:10px;box-shadow:0 12px 30px #000000b3;scrollbar-width:thin;scrollbar-color:#00ffcc66 #0a0f12}
+.font-select-menu::-webkit-scrollbar{width:8px}
+.font-select-menu::-webkit-scrollbar-thumb{background:#00ffcc55;border-radius:8px}
+.font-select-menu li{margin:0;padding:0}
+.font-select-option{display:block;width:100%;font:inherit;font-size:18px;font-weight:normal;line-height:2;padding:6px 10px;border-radius:7px;border:1px solid transparent;background:transparent;color:#e8fbf7;text-align:start;opacity:1;cursor:pointer}
+.font-select-option:hover{background:#00ffcc1a;border-color:#00ffcc44}
+.font-select-option.is-active{background:#00ffcc26;border-color:#00ffcc;color:#00ffcc}
+.font-select-option:focus-visible{outline:2px solid #00ffcc;outline-offset:-2px}
+.font-select-option.is-auto{font-family:Vazirmatn,Tahoma,sans-serif;font-size:13px;color:#8fb8b0}
+
+/* سرگروه‌های فهرست فونت (خانواده‌ها)؛ وزن‌های یک خانواده زیر عنوان آن جمع می‌شوند. */
+.font-select-group{margin:1px 0}
+.font-select-group-head{display:flex;align-items:center;gap:8px;width:100%;font:inherit;font-size:13px;font-weight:700;padding:6px 10px;border-radius:7px;border:1px solid transparent;background:#071216;color:#9bf3cc;text-align:start;opacity:1;cursor:pointer}
+.font-select-group-head:hover{background:#00ffcc14;border-color:#00ffcc33}
+.font-select-group-head:focus-visible{outline:2px solid #00ffcc;outline-offset:-2px}
+.font-select-group-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:17px;line-height:1.8;font-weight:normal;color:#eef9f4}
+.font-select-group-count{flex:0 0 auto;font-size:11.5px;font-weight:normal;color:#7d9294}
+.font-select-group-items{list-style:none;margin:0;padding:0}
+.font-select-group-items .font-select-option{padding-inline-start:20px}
+.manual-text-select .font-select-group-head{background:#1b1230;color:#e9d5ff}
+.manual-text-select .font-select-group-head:hover{background:#241842;border-color:rgba(168,85,247,.5)}
+.manual-text-select .font-select-group-name{color:#f5f3ff;font-size:15px}

@@ -2073,24 +2073,82 @@ class BatchExportInput(BaseModel):
     names: list[str] = Field(default_factory=list, max_length=500)
     items: list[BatchExportItem] = Field(default_factory=list, max_length=1000)
     quality: int = WEBP_QUALITY_DEFAULT
+    # الگوی سایت چپتر: نام پوشه (مثلاً «3»)؛ خالی یعنی ZIP سادهٔ تخت.
+    folder: str = ""
 
 
 def _clean_file_stem(raw: str, index: int) -> str:
     return "".join(ch for ch in Path(raw).stem if ch not in r'\/:*?"<>|').strip() or f"{index + 1:03d}"
 
 
-@app.post("/api/batch/export")
-async def batch_export(body: BatchExportInput):
-    """خروجی نهایی چند کار را WebP می‌کند و همه را در یک ZIP می‌دهد."""
-    import tempfile
-    import zipfile
+def _site_folder(raw: str) -> str:
+    """نام پوشهٔ چپتر در الگوی سایت؛ کاراکترهای ایراددار حذف و طول کوتاه می‌شود."""
+    return "".join(ch for ch in (raw or "").strip() if ch not in r'\/:*?"<>|').strip(". ")[:40]
 
+
+# سقف‌های اپلود سایت: ۵۰۰ تصویر و ۲۰۰ مگابایت ZIP.
+SITE_IMAGE_LIMIT = 500
+SITE_ZIP_BYTES = 200 * 1024 * 1024
+
+
+def _site_warnings(folder: str, count: int, size: int) -> list[str]:
+    """هشدارهای محدودیت سایت؛ فقط برای خروجی الگوی چپتر معنی دارد."""
+    if not folder:
+        return []
+    warnings = []
+    if count > SITE_IMAGE_LIMIT:
+        warnings.append(f"{count} تصویر در این چپتر است؛ سایت تا {SITE_IMAGE_LIMIT} تصویر در هر چپتر می‌پذیرد.")
+    if size > SITE_ZIP_BYTES:
+        warnings.append(f"ZIP حدود {size / 1024 / 1024:.0f} مگابایت شد؛ سقف سایت ۲۰۰ مگابایت برای هر ZIP است.")
+    return warnings
+
+
+def _export_items(body: "BatchExportInput") -> list["BatchExportItem"]:
+    """فهرست کارهای خروجی؛ شکل قدیمی (jobIds/names) هم پذیرفته می‌شود."""
     items = list(body.items) or [
         BatchExportItem(jobId=job_id, name=body.names[i] if i < len(body.names) else "")
         for i, job_id in enumerate(body.jobIds)]
     if not items:
         raise HTTPException(400, "کاری برای خروجی انتخاب نشده است.")
-    quality = max(WEBP_QUALITY_MIN, min(WEBP_QUALITY_MAX, body.quality))
+    return items
+
+
+def _export_page_image(job_id: str, source: bool, name: str, stale: list[str]) -> Path:
+    """تصویر یک صفحه برای خروجی؛ اگر درج تازه نباشد، بهترین نسخهٔ موجود.
+
+    یک صفحهٔ کهنه (چیدمان یا ترجمه عوض شده، یا درج اجرا نشده) نباید کل خروجی فصل را
+    بشکند؛ همان `render.png` موجود و در نبودش تصویر اصلی برمی‌گردد و نام صفحه در
+    `stale` ثبت می‌شود تا رابط به کاربر بگوید.
+    """
+    workspace = workspace_for(job_id)
+    if source:
+        return workspace / "source.img"
+    try:
+        return _fresh_render(job_id)
+    except HTTPException:
+        for candidate in (workspace / "render.png", workspace / "source.img"):
+            if candidate.is_file():
+                stale.append(name)
+                return candidate
+        raise
+
+
+async def _build_batch_zip(items: list["BatchExportItem"], quality: int,
+                          folder: str = "") -> tuple[Path, list[str]]:
+    """هر صفحه را WebP می‌کند و همه را در یک ZIP موقت می‌ریزد.
+
+    مسیر فایل و نام صفحه‌هایی که تازه نبودند برمی‌گردد. با `folder` خروجی
+    مطابق الگوی سایت چپتر است: پوشه‌ای با شمارهٔ چپتر و فایل‌های 001، 002 …
+    که مرتب‌سازی نامشان همان ترتیب صفحه‌ها را می‌دهد.
+    """
+    stale: list[str] = []
+    import tempfile
+    import zipfile
+
+    quality = max(WEBP_QUALITY_MIN, min(WEBP_QUALITY_MAX, quality))
+    folder = _site_folder(folder)
+    prefix = f"{folder}/" if folder else ""
+    digits = max(3, len(str(len(items))))
     used: set[str] = set()
     handle = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
     handle.close()
@@ -2098,19 +2156,22 @@ async def batch_export(body: BatchExportInput):
     try:
         with zipfile.ZipFile(handle.name, "w", zipfile.ZIP_STORED) as archive:
             for index, item in enumerate(items):
-                stem = _clean_file_stem(item.name or f"{index + 1:03d}", index)
-                name, extra = stem, 1
-                while name.lower() in used:
-                    extra += 1
-                    name = f"{stem}-{extra}"
-                used.add(name.lower())
+                if folder:
+                    name = f"{index + 1:0{digits}d}"
+                else:
+                    stem = _clean_file_stem(item.name or f"{index + 1:03d}", index)
+                    name, extra = stem, 1
+                    while name.lower() in used:
+                        extra += 1
+                        name = f"{stem}-{extra}"
+                    used.add(name.lower())
                 if item.source and not item.pieces:
                     item.pieces = [{"jobId": item.jobId, "source": True}]
                 if item.pieces:
                     sources = []
                     for piece in item.pieces:
                         job_key = str(piece["jobId"])
-                        path = (workspace_for(job_key) / "source.img") if piece.get("source") else _fresh_render(job_key)
+                        path = _export_page_image(job_key, bool(piece.get("source")), item.name or name, stale)
                         if not path.is_file():
                             raise HTTPException(409, "تصویر یکی از صفحه‌ها آماده نیست.")
                         sources.append((path, int(piece.get("top", 0)), piece.get("bottom")))
@@ -2137,12 +2198,26 @@ async def batch_export(body: BatchExportInput):
                                 crop.close()
 
                     await run_native_safely(stack)
-                    archive.write(target, f"{name}.webp")
+                    archive.write(target, f"{prefix}{name}.webp")
                     continue
                 if item.top is None or item.bottom is None:
-                    response = await download_render_webp(item.jobId, quality)
-                    archive.write(Path(response.path), f"{name}.webp")
-                    continue
+                    try:
+                        response = await download_render_webp(item.jobId, quality)
+                        archive.write(Path(response.path), f"{prefix}{name}.webp")
+                        continue
+                    except HTTPException:
+                        fallback = _export_page_image(item.jobId, bool(item.source), item.name or name, stale)
+                        if not fallback.is_file():
+                            raise
+                        target = scratch / f"{index}.webp"
+
+                        def convert(fallback=fallback, target=target):
+                            with Image.open(fallback) as opened:
+                                opened.convert("RGB").save(target, format="WEBP", quality=quality, method=6)
+
+                        await run_native_safely(convert)
+                        archive.write(target, f"{prefix}{name}.webp")
+                        continue
                 render = _fresh_render(item.jobId)
                 target = scratch / f"{index}.webp"
 
@@ -2152,14 +2227,83 @@ async def batch_export(body: BatchExportInput):
                         part.save(target, format="WEBP", quality=quality, method=6)
 
                 await run_native_safely(crop)
-                archive.write(target, f"{name}.webp")
+                archive.write(target, f"{prefix}{name}.webp")
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    return Path(handle.name), stale
+
+
+@app.post("/api/batch/export")
+async def batch_export(body: BatchExportInput):
+    """خروجی نهایی چند کار را WebP می‌کند و همه را در یک ZIP می‌دهد."""
+    archive, _ = await _build_batch_zip(_export_items(body), body.quality)
     return FileResponse(
-        handle.name, media_type="application/zip",
+        archive, media_type="application/zip",
         headers={"Cache-Control": "no-store",
                  "Content-Disposition": 'attachment; filename="t4-batch-webp.zip"'},
-        background=BackgroundTask(lambda: Path(handle.name).unlink(missing_ok=True)))
+        background=BackgroundTask(lambda: archive.unlink(missing_ok=True)))
+
+
+EXPORT_KEEP = 3   # آخرین خروجی‌های آمادهٔ دانلود روی دیسک می‌مانند
+
+
+def exports_dir() -> Path:
+    """پوشهٔ خروجی‌های آمادهٔ دانلود (ZIP دسته‌ای)."""
+    root = Path(os.environ.get("T4_DATA_DIR", str(Path.home() / ".t4-translate"))) / "exports"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _prune_exports(root: Path) -> None:
+    """خروجی‌های قدیمی پاک می‌شوند تا دیسک پر نشود (آخری‌ها برای تلاش دوباره می‌مانند)."""
+    staged = sorted((path for path in root.glob("*.zip") if path.is_file()),
+                    key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in staged[EXPORT_KEEP:]:
+        path.unlink(missing_ok=True)
+
+
+@app.post("/api/batch/export/stage")
+async def stage_batch_export(body: BatchExportInput) -> dict:
+    """ZIP خروجی را می‌سازد و نگه می‌دارد تا از یک آدرس ساده دانلود شود.
+
+    دانلودِ `blob:` در پنجرهٔ دسکتاپ (WebView2) به فایل تبدیل نمی‌شد و برای فصل
+    بلند کل ZIP هم در حافظهٔ رابط جمع می‌شد؛ با آدرس GET خودِ مرورگر فایل را با
+    نام درست و بی‌واسطه روی دیسک می‌نویسد.
+    """
+    items = _export_items(body)
+    archive, stale = await _build_batch_zip(items, body.quality, body.folder)
+    root = exports_dir()
+    export_id = uuid.uuid4().hex
+    target = root / f"{export_id}.zip"
+    try:
+        os.replace(archive, target)
+    except OSError:
+        archive.unlink(missing_ok=True)
+        raise HTTPException(500, "ذخیرهٔ فایل خروجی ناموفق بود.") from None
+    _prune_exports(root)
+    size = target.stat().st_size
+    return {"exportId": export_id, "count": len(items),
+            "bytes": size,
+            "url": f"/api/batch/export/file/{export_id}.zip",
+            "stale": sorted(set(stale)),
+            "warnings": _site_warnings(body.folder, len(items), size)}
+
+
+@app.get("/api/batch/export/file/{export_id}.zip")
+def download_batch_export(export_id: str):
+    """فایل ZIP آماده‌شده؛ با نام درست به‌عنوان دانلود فرستاده می‌شود."""
+    if len(export_id) != 32 or any(ch not in "0123456789abcdef" for ch in export_id):
+        raise HTTPException(404, "فایل خروجی پیدا نشد.")
+    path = exports_dir() / f"{export_id}.zip"
+    if not path.is_file():
+        raise HTTPException(404, "فایل خروجی پیدا نشد؛ دوباره ZIP را بسازید.")
+    return FileResponse(path, media_type="application/zip",
+                        headers={"Cache-Control": "no-store",
+                                 "Content-Disposition": 'attachment; filename="t4-batch-webp.zip"'})
+
 
 
 class SeamInput(BaseModel):

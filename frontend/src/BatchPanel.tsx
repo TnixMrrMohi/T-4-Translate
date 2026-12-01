@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {ChapterPage} from './ChapterPage';
 import {ChapterCreateModal} from './ChapterCreateModal';
+import {FontSelect} from './FontSelect';
 import {ManualCleanOverlay, SelectionInfo} from './ManualCleanOverlay';
 import {Overlay} from './Overlay';
 import {copyToClipboard} from './clipboard';
@@ -171,16 +172,18 @@ export async function withMemoryRetry<T>(
   }
 }
 
-function saveBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
+function downloadUrl(url: string, name: string) {
+  // دانلود از آدرس خودِ سرور: در پنجرهٔ دسکتاپ (WebView2) دانلود blob به فایل
+  // تبدیل نمی‌شد و ZIP فصل بزرگ هم کل حافظهٔ رابط را می‌گرفت.
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = name;
+  anchor.rel = 'noopener';
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
 
 function hasDirectoryEntry(dataTransfer: DataTransfer): boolean {
   const items = dataTransfer.items;
@@ -635,17 +638,14 @@ function BatchOcrModal({
                     dir="rtl"
                     style={{width: '140px', padding: '3px 6px', fontSize: '12px'}}
                   />
-                  <select
+                  <FontSelect
+                    fonts={fontsList}
                     value={modalCustomFontId}
-                    onChange={e => setModalCustomFontId(e.target.value)}
+                    onChange={setModalCustomFontId}
+                    autoLabel="پیش‌فرض"
+                    ariaLabel="فونت متن درج‌شده"
                     className="manual-text-select"
-                    style={{fontSize: '11px', padding: '2px 4px'}}
-                  >
-                    <option value="">پیش‌فرض</option>
-                    {fontsList.map(f => (
-                      <option key={f.id} value={f.id}>{f.name}</option>
-                    ))}
-                  </select>
+                  />
                   <button
                     type="button"
                     className="ghost small"
@@ -2160,9 +2160,11 @@ export function BatchPanel({
     }
   }
 
-  async function exportZip() {
+  async function exportZip(layout: 'flat' | 'site' = 'flat') {
     const ready = pages.filter(p => p.state === 'done');
     if (!ready.length || busy) return;
+    // الگوی سایت: هر چپتر یک پوشه با شمارهٔ چپتر و تصاویر 001، 002 …
+    const folder = layout === 'site' ? String(activeChapter?.chapterNumber ?? 1) : '';
     setBusy('export');
     const zipMsg = stage('zip', `${outFiles.length} فایل`);
     setProgress(zipMsg);
@@ -2172,7 +2174,7 @@ export function BatchPanel({
       detail: zipMsg,
     });
     try {
-      const response = await call('/api/batch/export', {
+      const response = await call('/api/batch/export/stage', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           items: outFiles
@@ -2193,14 +2195,30 @@ export function BatchPanel({
               };
             }),
           quality: WEBP_QUALITY,
+          ...(folder ? {folder} : {}),
         }),
       }, 'ساخت ZIP');
-      saveBlob(await response.blob(), 't4-batch-webp.zip');
+      const staged = await response.json() as {url?: string; exportId?: string; stale?: string[]; warnings?: string[]};
+      const archiveName = folder ? `t4-chapter-${folder}.zip` : 't4-batch-webp.zip';
+      downloadUrl(staged.url || `/api/batch/export/file/${staged.exportId}.zip`, archiveName);
       const stateOf = (jobId: string) => pages.find(p => p.jobId === jobId)?.state;
       const skipped = outFiles.filter(file => !file.pieces.every(piece => stateOf(piece.jobId) === 'done'));
-      setMessage(skipped.length
-        ? `ZIP با ${outFiles.length - skipped.length} تصویر ساخته شد؛ ${skipped.length} فایل به‌خاطر صفحهٔ ناموفق در ZIP نیست: ${skipped.map(file => file.name).join('، ')}. ابتدا «تلاش دوباره» را بزنید.`
-        : `ZIP با ${outFiles.length} تصویر WebP ساخته و دانلود شد.`);
+      const stale = staged.stale ?? [];
+      const built = outFiles.length - skipped.length;
+      const notes = [folder
+        ? `ZIP الگوی سایت ساخته شد: ${built} تصویر داخل پوشهٔ «${folder}» (${folder}/001.webp، ${folder}/002.webp …) و دانلودش شروع شد.`
+        : `ZIP با ${built} تصویر WebP ساخته شد و دانلودش شروع شد.`];
+      if (stale.length) {
+        // یک صفحهٔ قدیمی/بدون درج دیگر کل خروجی را نمی‌شکند؛ فقط یادآوری می‌شود.
+        const names = stale.slice(0, 5).join('، ') + (stale.length > 5 ? ' …' : '');
+        notes.push(`${stale.length} صفحه تازه نبود و نسخهٔ موجودش در ZIP آمد (${names})؛ برای دقت بیشتر «درج دوبارهٔ ترجمه» را بزنید.`);
+      }
+      if (skipped.length) {
+        notes.push(`${skipped.length} فایل به‌خاطر صفحهٔ ناموفق در ZIP نیست: ${skipped.map(file => file.name).join('، ')}. ابتدا «تلاش دوباره» را بزنید.`);
+      }
+      // سقف‌های سایت (۵۰۰ تصویر / ۲۰۰ مگابایت در هر ZIP) را سرور بررسی می‌کند.
+      for (const warning of staged.warnings ?? []) notes.push(warning);
+      setMessage(notes.join(' '));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'دانلود ناموفق بود.');
     } finally {
@@ -2435,16 +2453,14 @@ export function BatchPanel({
           <div className="manual-text-controls">
             <div className="manual-text-group">
               <label>فونت:</label>
-              <select
+              <FontSelect
+                fonts={fontsList}
                 value={customFontId}
-                onChange={e => setCustomFontId(e.target.value)}
+                onChange={setCustomFontId}
+                autoLabel="پیش‌فرض (وزیرمتن)"
+                ariaLabel="فونت متن دستی"
                 className="manual-text-select"
-              >
-                <option value="">پیش‌فرض (وزیرمتن)</option>
-                {fontsList.map(f => (
-                  <option key={f.id} value={f.id}>{f.name}</option>
-                ))}
-              </select>
+              />
             </div>
             <div className="manual-text-group">
               <label>اندازه:</label>
@@ -4239,6 +4255,9 @@ export function BatchPanel({
                   <button type="button" className="ocr" disabled={doneCount === 0} onClick={() => void exportZip()}>
                     دانلود خروجی WebP (ZIP)
                   </button>
+                  <button type="button" className="ghost" disabled={doneCount === 0} onClick={() => void exportZip('site')}>
+                    دانلود ZIP الگوی سایت (پوشهٔ چپتر)
+                  </button>
                   <button
                     type="button"
                     className="ghost"
@@ -4319,6 +4338,9 @@ export function BatchPanel({
                 <div className="wizard-nav">
                   <button type="button" className="ghost" onClick={() => setBatchStep(4)}>
                     → مرحلهٔ قبل: درج ترجمه
+                  </button>
+                  <button type="button" className="ghost" disabled={doneCount === 0} onClick={() => void exportZip('site')}>
+                    دانلود ZIP الگوی سایت (پوشهٔ چپتر)
                   </button>
                   <button type="button" className="ocr" disabled={doneCount === 0} onClick={() => void exportZip()}>
                     دانلود خروجی WebP (ZIP)

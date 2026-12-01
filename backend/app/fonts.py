@@ -33,6 +33,11 @@ ALIASES = {
     "Kamran": ["IRKamran"],
     "Jadid": ["Persian-Jadid pc"],
     "Kourosh": ["B Kourosh"],
+    # در راهنمای PDF «Kourush» نوشته شده، ولی نام فونت «Kourosh» است.
+    "Kourush": ["B Kourosh"],
+    # راهنما فقط «Liner» می‌گوید؛ وزن معمولیِ نسخهٔ چاپی همان لاینر است.
+    "Liner": ["Mj_Liner Print-out"],
+    "Aref Graf": ["Aref Graffiti"],
     "Mitra": ["B Mitra"],
     "Narm": ["Narm"],
 }
@@ -190,7 +195,37 @@ def list_fonts() -> list[dict]:
                 continue
             seen.add(key)
             fonts.append(record)
-    return fonts
+    return library_fonts(fonts)
+
+
+def kept_font_names() -> list[str]:
+    """نام همهٔ فونت‌های کتابخانه: فهرست هر نوع بالن و زیرحالت‌های «بیرون بالن»."."""
+    names: list[str] = []
+    for meta in BUBBLE_TYPES.values():
+        groups = [meta.get("fonts", [])]
+        groups += [variant.get("fonts", []) for variant in meta.get("variants", {}).values()]
+        for group in groups:
+            for name in group:
+                if name not in names:
+                    names.append(name)
+    return names
+
+
+def library_fonts(fonts: list[dict]) -> list[dict]:
+    """فقط فونت‌های کتابخانه، به‌همراه فونت‌های نصب‌شدهٔ کاربر و وزیرمتن.
+
+    آرشیو مانهوا ۸۴ فونت دارد ولی هر نوع بالن فقط چند فونت می‌خواهد؛ بقیه فقط
+    فهرست انتخاب فونت را شلوغ می‌کردند. برای هر نام فهرست همان فونتی می‌ماند که
+    `_match` انتخاب می‌کند (پس نسخه‌های تکراری یک نام هم یکی می‌شوند). وزیرمتن هم
+    می‌ماند، چون فونت جانشینِ رندر است.
+    """
+    bundled = [font for font in fonts if font["bundled"]]
+    kept = {match["id"] for name in kept_font_names()
+            if (match := _match(name, bundled))}
+    return [font for font in fonts
+            if not font["bundled"]
+            or font["id"] in kept
+            or normalize(font["family"]).startswith("vazirmatn")]
 
 
 def _match(suggestion: str, fonts: list[dict], bold: bool = False) -> dict | None:

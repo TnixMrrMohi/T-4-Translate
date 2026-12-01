@@ -67,6 +67,126 @@ def test_batch_export_zips_webp_of_each_job(tmp_path, monkeypatch):
     assert sorted(archive.namelist()) == ['p1-2.webp', 'p1.webp']
 
 
+def test_staged_batch_export_downloads_from_a_plain_url(tmp_path, monkeypatch):
+    """خروجی دسته‌ای با آدرس GET دانلود می‌شود؛ دانلود blob در پنجرهٔ دسکتاپ کار نمی‌کرد."""
+    import io
+    import zipfile
+    from fastapi.testclient import TestClient
+    from app import main
+
+    monkeypatch.setenv('T4_DATA_DIR', str(tmp_path))
+    files = []
+    for index in range(2):
+        path = tmp_path / f's{index}.webp'
+        Image.new('RGB', (8, 8), (index * 80, 0, 0)).save(path, 'WEBP')
+        files.append(path)
+
+    async def fake(job_id, quality):
+        from fastapi.responses import FileResponse
+        return FileResponse(files[int(job_id)], media_type='image/webp')
+
+    monkeypatch.setattr(main, 'download_render_webp', fake)
+    client = TestClient(main.app)
+    staged = client.post('/api/batch/export/stage',
+                         json={'items': [{'jobId': '0', 'name': 'p1.png'},
+                                         {'jobId': '1', 'name': 'p2.png'}]})
+    assert staged.status_code == 200, staged.text
+    info = staged.json()
+    assert info['count'] == 2 and info['bytes'] > 0
+    assert info['url'] == f"/api/batch/export/file/{info['exportId']}.zip"
+    assert (tmp_path / 'exports' / f"{info['exportId']}.zip").is_file()
+
+    download = client.get(info['url'])
+    assert download.status_code == 200
+    assert download.headers['content-type'] == 'application/zip'
+    assert 'attachment' in download.headers['content-disposition']
+    assert 't4-batch-webp.zip' in download.headers['content-disposition']
+    archive = zipfile.ZipFile(io.BytesIO(download.content))
+    assert sorted(archive.namelist()) == ['p1.webp', 'p2.webp']
+
+    # آدرس نامعتبر یا پاک‌شده نباید چیزی برگرداند.
+    assert client.get('/api/batch/export/file/not-a-real-id.zip').status_code == 404
+    assert client.get('/api/batch/export/file/' + '0' * 32 + '.zip').status_code == 404
+
+
+def test_export_survives_a_page_whose_render_is_stale(tmp_path, monkeypatch):
+    """یک صفحهٔ کهنه یا بی‌درج نباید کل خروجی فصل را بشکند؛ نسخهٔ موجودش می‌آید و گزارش می‌شود."""
+    import io
+    import zipfile
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+    from app import main
+
+    monkeypatch.setenv('T4_DATA_DIR', str(tmp_path))
+    good = _job(tmp_path, monkeypatch, (60, 40), [])
+    stale = _job(tmp_path, monkeypatch, (60, 40), [])
+    Image.new('RGB', (60, 40), (0, 90, 0)).save(main.workspace_for(stale) / 'render.png', 'PNG')
+
+    def fake_fresh(job_id):
+        if job_id == stale:
+            raise HTTPException(409, 'ترجمه یا پاک‌سازی تغییر کرده است؛ دوباره نمایش را اجرا کنید.')
+        return main.workspace_for(job_id) / 'source.img'
+
+    monkeypatch.setattr(main, '_fresh_render', fake_fresh)
+    client = TestClient(main.app)
+    staged = client.post('/api/batch/export/stage', json={'items': [
+        {'jobId': good, 'name': 'a.png'},
+        {'jobId': stale, 'name': 'b.png'},
+    ]})
+    assert staged.status_code == 200, staged.text
+    info = staged.json()
+    assert info['count'] == 2
+    assert info['stale'] == ['b.png']
+    archive = zipfile.ZipFile(io.BytesIO(client.get(info['url']).content))
+    assert sorted(archive.namelist()) == ['a.webp', 'b.webp']
+    assert Image.open(io.BytesIO(archive.read('b.webp'))).size == (60, 40)
+
+
+def test_site_export_puts_pages_in_the_chapter_folder(tmp_path, monkeypatch):
+    """الگوی سایت: هر چپتر یک پوشه و تصاویر 001، 002 … تا مرتب‌سازی نام درست بماند."""
+    import io
+    import zipfile
+    from fastapi.testclient import TestClient
+    from app import main
+
+    monkeypatch.setenv('T4_DATA_DIR', str(tmp_path))
+    ids = [_job(tmp_path, monkeypatch, (60, 40), []) for _ in range(3)]
+    monkeypatch.setattr(main, '_fresh_render', lambda job_id: main.workspace_for(job_id) / 'source.img')
+    client = TestClient(main.app)
+    staged = client.post('/api/batch/export/stage', json={
+        'folder': '3',
+        'items': [{'jobId': job_id, 'name': f'image_{index + 1:03d}.webp'} for index, job_id in enumerate(ids)],
+    })
+    assert staged.status_code == 200, staged.text
+    info = staged.json()
+    assert info['count'] == 3
+    assert info['warnings'] == []
+    archive = zipfile.ZipFile(io.BytesIO(client.get(info['url']).content))
+    assert sorted(archive.namelist()) == ['3/001.webp', '3/002.webp', '3/003.webp']
+
+
+def test_export_keeps_only_the_newest_archives(tmp_path, monkeypatch):
+    """هر خروجی تازه فایل‌های قدیمی را پاک می‌کند تا پوشهٔ exports پر نشود."""
+    from fastapi.testclient import TestClient
+    from app import main
+
+    monkeypatch.setenv('T4_DATA_DIR', str(tmp_path))
+    path = tmp_path / 'only.webp'
+    Image.new('RGB', (8, 8), (10, 10, 10)).save(path, 'WEBP')
+
+    async def fake(job_id, quality):
+        from fastapi.responses import FileResponse
+        return FileResponse(path, media_type='image/webp')
+
+    monkeypatch.setattr(main, 'download_render_webp', fake)
+    client = TestClient(main.app)
+    for _ in range(main.EXPORT_KEEP + 2):
+        assert client.post('/api/batch/export/stage',
+                           json={'jobIds': ['0'], 'names': ['p.png']}).status_code == 200
+    staged = sorted((tmp_path / 'exports').glob('*.zip'))
+    assert len(staged) == main.EXPORT_KEEP
+
+
 def test_grow_resizes_the_cleaned_area(tmp_path, monkeypatch):
     """مثبت = ناحیهٔ پاک‌شده بزرگ‌تر، منفی = کوچک‌تر؛ بدون آن همان اندازهٔ خودکار."""
     from app import cleaning

@@ -1,4 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {FontSelect} from './FontSelect';
+import {persianFontName} from './fontName';
+import {useFontFaces} from './fontFace';
 
 /** تنظیم دستی یک متن: اندازه، مرکز، چرخش، فونت و رنگ. */
 export type TextOverride = {
@@ -121,7 +124,6 @@ export function TextLayoutEditor({
   const blocksRef = useRef(blocks);
   const commitRef = useRef(onCommit);
   const dirtyRef = useRef(false);
-  const loadedFonts = useRef<Set<string>>(new Set());
 
   blocksRef.current = blocks;
   commitRef.current = onCommit;
@@ -135,21 +137,7 @@ export function TextLayoutEditor({
   }, [value]);
 
   // فونت‌های نصب‌شده برای پیش‌نمایش دقیق در مرورگر ثبت می‌شوند.
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof FontFace === 'undefined' || !document.fonts) return;
-    for (const font of fonts) {
-      if (!font.id || loadedFonts.current.has(font.id)) continue;
-      loadedFonts.current.add(font.id);
-      const face = new FontFace(`t4-font-${font.id}`,
-        `url("/api/fonts/${encodeURIComponent(font.id)}/file")`);
-      face.load().then(loaded => {
-        // تایپ‌اسکریپت قدیمی add را روی FontFaceSet نمی‌شناسد ولی مرورگر دارد.
-        (document.fonts as unknown as {add: (value: FontFace) => void}).add(loaded);
-      }).catch(() => {
-        loadedFonts.current.delete(font.id);
-      });
-    }
-  }, [fonts]);
+  useFontFaces(fonts);
 
   const measure = useCallback(() => {
     const stage = stageRef.current;
@@ -267,6 +255,14 @@ export function TextLayoutEditor({
   const selectedBlock = useMemo(
     () => blocks.find(item => item.number === selected) ?? null, [blocks, selected]);
 
+  // برچسب حالت خودکار؛ نام فونت پیش‌فرضِ همین متن، فارسی نوشته می‌شود.
+  const defaultFontEntry = selectedBlock?.defaultFont
+    ? fonts.find(font => font.id === selectedBlock.defaultFont)
+    : undefined;
+  const autoFontLabel = defaultFontEntry
+    ? `خودکار (${persianFontName(defaultFontEntry)})`
+    : 'خودکار (فونت نوع بالن)';
+
   const effective = (block: LayoutBlock) => {
     const override = draft[String(block.number)] ?? {};
     return {
@@ -331,25 +327,20 @@ export function TextLayoutEditor({
           </select>
         </label>
         )}
-        <label className="layout-field">
+        <div className="layout-field">
           <span>فونت</span>
-          <select
+          <FontSelect
+            fonts={fonts}
             value={selectedBlock ? (draft[String(selectedBlock.number)]?.font ?? '') : ''}
             disabled={disabled || !selectedBlock}
-            onChange={event => {
+            autoLabel={autoFontLabel}
+            ariaLabel="فونت این متن"
+            onChange={id => {
               if (!selectedBlock) return;
-              patch(selectedBlock.number, {font: event.target.value || undefined}, selectedBlock, true);
+              patch(selectedBlock.number, {font: id || undefined}, selectedBlock, true);
             }}
-            aria-label="فونت این متن"
-          >
-            <option value="">
-              {selectedBlock?.defaultFont
-                ? `خودکار (${fonts.find(f => f.id === selectedBlock.defaultFont)?.name || selectedBlock.defaultFont})`
-                : 'خودکار (فونت نوع بالن)'}
-            </option>
-            {fonts.map(font => <option key={font.id} value={font.id}>{font.name}</option>)}
-          </select>
-        </label>
+          />
+        </div>
         <label className="layout-field is-narrow">
           <span>اندازه</span>
           <input

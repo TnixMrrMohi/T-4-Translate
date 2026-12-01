@@ -458,6 +458,79 @@ describe('ناحیهٔ انداختن تصویر', () => {
     expect(screen.getByRole('button', {name: 'ادامه به مقایسه و خروجی ←'})).toBeInTheDocument();
   });
 
+  it('دانلود خروجی مرحلهٔ ۸ از آدرس خود سرور انجام می‌شود، نه blob', async () => {
+    const posted: string[] = [];
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'done'}],
+      '=== 001 | page1.png ===\n[1] ترجمه',
+      (url, init) => {
+        if (url === '/api/batch/export/stage') {
+          posted.push(String(init?.method));
+          return {
+            ok: true, status: 200,
+            json: async () => ({exportId: 'e1', count: 1, bytes: 10,
+              url: '/api/batch/export/file/e1.zip', stale: ['page1.png']}),
+          };
+        }
+        return undefined;
+      },
+    );
+    const clicked: Array<{href: string; download: string}> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({href: this.getAttribute('href') ?? '', download: this.getAttribute('download') ?? ''});
+    });
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(8, 'مقایسه');
+    fireEvent.click((await screen.findAllByRole('button', {name: 'دانلود خروجی WebP (ZIP)'}))[0]);
+
+    await waitFor(() => expect(clicked).toHaveLength(1));
+    // آدرس همان فایلی است که سرور ساخته؛ دانلود در WebView2 هم به فایل تبدیل می‌شود.
+    expect(posted).toEqual(['POST']);
+    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e1.zip', download: 't4-batch-webp.zip'});
+    // صفحهٔ کهنه فقط گزارش می‌شود و خروجی ساخته می‌شود.
+    expect(await screen.findByText(/صفحه تازه نبود/)).toBeInTheDocument();
+    clickSpy.mockRestore();
+  });
+
+  it('ZIP الگوی سایت را داخل پوشهٔ شمارهٔ چپتر می‌سازد', async () => {
+    const bodies: Array<{folder?: string}> = [];
+    mockProjectApi(
+      [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'done'}],
+      '=== 001 | page1.png ===\n[1] ترجمه',
+      (url, init) => {
+        if (url === '/api/batch/export/stage') {
+          bodies.push(JSON.parse(String(init?.body ?? '{}')) as {folder?: string});
+          return {
+            ok: true, status: 200,
+            json: async () => ({exportId: 'e2', count: 1, bytes: 10,
+              url: '/api/batch/export/file/e2.zip', stale: [], warnings: []}),
+          };
+        }
+        return undefined;
+      },
+    );
+    const clicked: Array<{href: string; download: string}> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({href: this.getAttribute('href') ?? '', download: this.getAttribute('download') ?? ''});
+    });
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+    gotoBatchStep(8, 'مقایسه');
+    fireEvent.click((await screen.findAllByRole('button', {name: 'دانلود ZIP الگوی سایت (پوشهٔ چپتر)'}))[0]);
+
+    await waitFor(() => expect(clicked).toHaveLength(1));
+    // پوشهٔ چپتر از شمارهٔ چپتر می‌آید (در دادهٔ آزمایش «چپتر ۱»).
+    expect(bodies[0].folder).toBe('1');
+    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e2.zip', download: 't4-chapter-1.zip'});
+    const status = (await screen.findByRole('status')).textContent ?? '';
+    expect(status).toContain('ZIP الگوی سایت ساخته شد');
+    expect(status).toContain('داخل پوشهٔ «1» (1/001.webp');
+    clickSpy.mockRestore();
+  });
+
   it('مرحله‌های ۱ تا ۳ ستون مراحل فقط نمایشی‌اند و کلیک رویشان مرحله را عوض نمی‌کند', async () => {
     mockProjectApi([
       {page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'extracted'},

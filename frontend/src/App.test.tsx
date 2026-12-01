@@ -717,14 +717,15 @@ describe('فونت هر نوع بالن در مرحلهٔ درج ترجمه', ()
     await screen.findByRole('heading', {name: 'مرحله ۴: درج ترجمه روی تصویر'});
 
     expect(await screen.findByText('فونت هر نوع بالن')).toBeInTheDocument();
-    expect(await screen.findByText('Afsaneh')).toBeInTheDocument();
-    expect(screen.getByText('Vazirmatn Regular')).toBeInTheDocument();
+    // نام هر فونت فارسی است و با خود همان فونت نوشته می‌شود.
+    expect(await screen.findByText('افسانه')).toBeInTheDocument();
+    expect(screen.getByText('وزیرمتن')).toBeInTheDocument();
     // دسته‌ای که فونت پیشنهادی‌اش نصب نیست، برچسب «جانشین» دارد.
     expect(screen.getByText('جانشین')).toBeInTheDocument();
     // هر ردیف نمونهٔ متن را با فونت همان دسته نشان می‌دهد.
     const samples = screen.getAllByText('نمونهٔ متن فارسی');
     expect(samples).toHaveLength(2);
-    expect(samples[1]).toHaveStyle({fontFamily: "'AFSANEH'"});
+    expect(samples[1]).toHaveStyle({fontFamily: 't4-font-Afsaneh'});
   });
 
   // بخش افزودن فونت به درخواست کاربر از مرحلهٔ ۴ حذف شد.
@@ -1734,7 +1735,9 @@ describe('ویرایش تک‌تک متن‌های درج‌شده (چیدمان
     await user.selectOptions(picker, '1');
     expect(screen.getByLabelText('فونت این متن')).toBeEnabled();
 
-    await user.selectOptions(screen.getByLabelText('فونت این متن'), 'Afsaneh');
+    // فهرست فونت باز می‌شود و فونت با نام فارسی‌اش انتخاب می‌شود.
+    await user.click(screen.getByLabelText('فونت این متن'));
+    await user.click(await screen.findByRole('option', {name: 'افسانه'}));
     await waitFor(() => expect(lastLayoutPut(calls)?.blocks?.['1']?.font).toBe('Afsaneh'));
 
     const size = screen.getByLabelText('اندازهٔ قلم این متن');

@@ -137,8 +137,8 @@ def test_catalog_matches_the_pdf_lists():
     assert bubbles.BUBBLE_TYPES["shout"]["fonts"][0] == "Afsaneh"
     assert "B Morvarid" in bubbles.BUBBLE_TYPES["thought_bubble"]["fonts"]
     assert bubbles.BUBBLE_TYPES["hexagon"]["fonts"] == ["Farnaz"]
-    assert "Dast Nevis" in bubbles.BUBBLE_TYPES["outside"]["variants"]["outside_whisper"]["fonts"]
-    assert "Dima Abdi" in bubbles.BUBBLE_TYPES["outside"]["variants"]["technique"]["fonts"]
+    assert "Mj_Parand" in bubbles.BUBBLE_TYPES["outside"]["variants"]["outside_whisper"]["fonts"]
+    assert "Afsaneh" in bubbles.BUBBLE_TYPES["outside"]["variants"]["technique"]["fonts"]
     assert bubbles.BUBBLE_TYPES["solar"]["style"]["italic"] is True
 
 
