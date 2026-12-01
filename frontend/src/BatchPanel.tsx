@@ -957,6 +957,7 @@ export function BatchPanel({
   };
   const [progress, setProgress] = useState('');
   const cancel = useRef(false);
+  const runJobIdsRef = useRef<string[]>([]);
   const currentRunningJobId = useRef<string | null>(null);
   const [cancelPending, setCancelPending] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
@@ -1921,6 +1922,7 @@ export function BatchPanel({
     } else {
       return;
     }
+    if (job.jobId) runJobIdsRef.current.push(job.jobId);
     if (cancel.current) return;
 
     // صفحه‌ای که برای حافظهٔ این دستگاه بزرگ است، خودکار به برش‌های کوچک‌تر شکسته می‌شود؛
@@ -1934,6 +1936,9 @@ export function BatchPanel({
 
     const units: {jobId: string; height: number}[] = slice.sliced
       ? slice.slices : [{jobId: job.jobId, height: job.height}];
+    for (const u of units) {
+      if (u.jobId) runJobIdsRef.current.push(u.jobId);
+    }
     if (slice.sliced) void fetch(`/api/jobs/${job.jobId}`, {method: 'DELETE'}).catch(() => undefined);
     const pieces: BatchPiece[] = [];
     const added: BatchPage[] = [];
@@ -2058,6 +2063,7 @@ export function BatchPanel({
     if (!sources.length || busy) return;
     setMessage('');
     cancel.current = false;
+    runJobIdsRef.current = [];
     setCancelPending(false);
     setBusy('extract');
     setPages([]);
@@ -2084,7 +2090,7 @@ export function BatchPanel({
         }
       }
     }
-    if (cancel.current) {
+    function handleCancelCleanup() {
       setBusy(null);
       setCancelPending(false);
       setProgress('');
@@ -2094,7 +2100,15 @@ export function BatchPanel({
       setTranslated('');
       setMessage('عملیات استخراج متن متوقف شد.');
       showToast('پردازش لغو شد و خروجی‌های موقت پاکسازی شدند.');
-      void fetch('/api/jobs?mode=batch', {method: 'DELETE'}).catch(() => undefined);
+      const runJobIds = Array.from(new Set(runJobIdsRef.current.filter(Boolean)));
+      if (runJobIds.length > 0) {
+        void Promise.allSettled(
+          runJobIds.map(id => fetch(`/api/jobs/${encodeURIComponent(id)}`, {method: 'DELETE'}).catch(() => undefined)),
+        );
+      }
+    }
+    if (cancel.current) {
+      handleCancelCleanup();
       return;
     }
     setBatchProgress({
@@ -2104,16 +2118,7 @@ export function BatchPanel({
     });
     const joined = await seamPass(found, fileList, errors);
     if (cancel.current) {
-      setBusy(null);
-      setCancelPending(false);
-      setProgress('');
-      setBatchProgress({fraction: 0, label: '', detail: ''});
-      setPages([]);
-      setOutFiles([]);
-      setTranslated('');
-      setMessage('عملیات استخراج متن متوقف شد.');
-      showToast('پردازش لغو شد و خروجی‌های موقت پاکسازی شدند.');
-      void fetch('/api/jobs?mode=batch', {method: 'DELETE'}).catch(() => undefined);
+      handleCancelCleanup();
       return;
     }
     setBatchProgress({

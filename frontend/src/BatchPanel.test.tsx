@@ -899,4 +899,41 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
 
     expect(localStorage.getItem('t4-prompt-template')).toBe('CUSTOM_TEMPLATE_FOR_TEST');
   });
+
+  it('لغو استخراج فقط jobهای همین اجرا را حذف می‌کند و DELETE /api/jobs?mode=batch نمی‌زند', async () => {
+    mockProjectApi([]);
+    const baseFetch = globalThis.fetch;
+    const deleteCalls: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (method === 'DELETE') {
+        deleteCalls.push(url);
+        return new Response(JSON.stringify({ok: true}), {status: 200});
+      }
+      if (url.includes('/api/jobs') && !url.includes('/ocr') && method === 'POST') {
+        return new Response(JSON.stringify({id: 'job_run_1', jobId: 'job_run_1'}), {status: 200});
+      }
+      if (url.includes('/ocr') && method === 'POST') {
+        return new Promise<Response>(resolve =>
+          setTimeout(() => resolve(new Response(JSON.stringify({ok: true, text: ''}), {status: 200})), 80),
+        );
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<WizardHarness onClose={() => {}} />);
+    await openWorkspace();
+
+    const startBtn = await screen.findByRole('button', {name: /آغاز پردازش/i});
+    fireEvent.click(startBtn);
+
+    const cancelBtn = await screen.findByRole('button', {name: 'لغو پردازش'});
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(deleteCalls).toContain('/api/jobs/job_run_1');
+    });
+    expect(deleteCalls).not.toContain('/api/jobs?mode=batch');
+  });
 });
