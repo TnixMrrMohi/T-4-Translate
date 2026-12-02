@@ -1067,6 +1067,17 @@ export function BatchPanel({
         }),
       });
       setSaveStatus('saved');
+      if (activeChapterId) {
+        setChapters(prev => prev.map(c => c.id === activeChapterId ? {
+          ...c,
+          hasExtracted: pages.length > 0,
+          hasTranslated: Boolean(translated.trim()),
+          cleanDone,
+          cleanReviewed: nextReviewed,
+          renderDone,
+          zipDone,
+        } : c));
+      }
       const now = new Date();
       const timeStr = now.toLocaleTimeString('fa-IR', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
       setLastSavedTime(timeStr);
@@ -1333,6 +1344,21 @@ export function BatchPanel({
     }
   }, [prepStep, busy, chapterFilesLoading, folderFiles.length, activeChapterId]);
 
+  // همگام‌سازی خودکار فهرست چپترها هنگام بازگشت به مرحلهٔ ۳
+  useEffect(() => {
+    if (prepStep !== 3 || !activeProjectId) return;
+    let cancelled = false;
+    void fetch(`/api/projects/${activeProjectId}/chapters`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(list => {
+        if (!cancelled && Array.isArray(list)) setChapters(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [prepStep, activeProjectId]);
+
   // ذخیرهٔ خودکار وضعیت روی دیسک در پروژهٔ فعال
   useEffect(() => {
     if (!activeProjectId) return;
@@ -1458,6 +1484,7 @@ export function BatchPanel({
         } catch {}
       }
       setPages(prev => prev.map(p => p.jobId === targetJobId ? {...p, manualCleaned: true, noText: false} : p));
+      if (batchStep === 3) setCleanReviewed(true);
       setChapterVersion(Date.now());
     } catch (err) {
       setManualStatus(err instanceof Error ? err.message : 'خطا در درج متن');
@@ -1513,6 +1540,7 @@ export function BatchPanel({
         } catch {}
       }
       setPages(prev => prev.map(p => p.jobId === targetJobId ? {...p, manualCleaned: true, noText: false} : p));
+      if (batchStep === 3) setCleanReviewed(true);
       setChapterVersion(Date.now());
     } catch (err) {
       setManualStatus(err instanceof Error ? err.message : 'خطا در پاک‌سازی دستی');
@@ -4424,11 +4452,14 @@ export function BatchPanel({
                   <div style={{display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
                     <button
                       type="button"
-                      className={`batch-btn-compact ${cleanReviewed ? 'ocr' : 'ghost'}`}
-                      onClick={() => setCleanReviewed(v => !v)}
-                      title="ثبت وضعیت پاک‌سازی دستی برای نمایش در کارت مرحلهٔ ۳"
+                      className="filter-words-btn"
+                      style={{background: 'rgba(0, 255, 204, 0.12)', borderColor: '#00ffcc'}}
+                      onClick={() => void handleExplicitSave()}
+                      disabled={Boolean(busy)}
+                      title="ذخیره وضعیت پاک‌سازی دستی و پروژه روی دیسک"
                     >
-                      {cleanReviewed ? '✓ پاک‌سازی دستی انجام شد' : 'تأیید پاک‌سازی دستی'}
+                      <span className="filter-words-icon">💾</span>
+                      <span>{saveStatus === 'saving' ? 'در حال ذخیره…' : saveStatus === 'saved' ? 'ذخیره شد ✓' : 'ذخیره کار'}</span>
                     </button>
                     <button
                       type="button"
