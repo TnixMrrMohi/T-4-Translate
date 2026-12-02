@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,9 @@ def sanitize_filename(name: str, default: str = "Untitled", max_len: int = 60) -
     return cleaned
 
 
+_MANIFEST_LOCK = threading.RLock()
+
+
 class ProjectManager:
     def __init__(self, data_dir: Optional[Path] = None):
         if data_dir is None:
@@ -50,7 +54,7 @@ class ProjectManager:
         self.projects_dir.mkdir(parents=True, exist_ok=True)
         self.manhwa_dir = self.data_dir / "manhwa"
         self.manhwa_dir.mkdir(parents=True, exist_ok=True)
-        self._manifest_lock = threading.RLock()
+        self._manifest_lock = _MANIFEST_LOCK
 
     def _find_manhwa_dir_by_project_id(self, project_id: str) -> Optional[Path]:
         """Finds the manhwa root directory containing this project_id in .t4/project.json."""
@@ -109,10 +113,25 @@ class ProjectManager:
 
     def _atomic_write_json(self, path: Path, data: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(".tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
+        tmp_path = path.with_name(f"{path.stem}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.tmp")
+        with self._manifest_lock:
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+                for attempt in range(6):
+                    try:
+                        os.replace(tmp_path, path)
+                        break
+                    except PermissionError:
+                        if attempt == 5:
+                            raise
+                        time.sleep(0.02 * (attempt + 1))
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
 
     def _compute_dir_size_mb(self, path: Path) -> float:
         if not path.exists():
@@ -720,7 +739,10 @@ class ProjectManager:
         if ch_data is None:
             return None
 
-        allowed_keys = {"name", "step", "pages", "outFiles", "translated", "settings", "sourcePath", "sourceMode", "chapterNumber"}
+        allowed_keys = {
+            "name", "step", "pages", "outFiles", "combined", "translated",
+            "cleanDone", "renderDone", "settings", "sourcePath", "sourceMode", "chapterNumber",
+        }
         for k, v in state_update.items():
             if k in allowed_keys and v is not None:
                 ch_data[k] = v
@@ -746,6 +768,10 @@ class ProjectManager:
                             ch["step"] = ch_data.get("step", ch.get("step", 1))
                             ch["totalPages"] = len(pages)
                             ch["donePages"] = done_count
+                            ch["hasExtracted"] = len(pages) > 0
+                            ch["hasTranslated"] = bool(str(ch_data.get("translated") or "").strip())
+                            ch["cleanDone"] = bool(ch_data.get("cleanDone"))
+                            ch["renderDone"] = bool(ch_data.get("renderDone"))
                             ch["updatedAt"] = now_iso
                             if ch_data.get("sourcePath"):
                                 ch["sourcePath"] = ch_data["sourcePath"]

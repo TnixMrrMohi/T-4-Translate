@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {saveJobTranslation, TranslationSaveError} from './translationFlow';
 import {ChapterPage} from './ChapterPage';
+import {MultiChapterQueueModal} from './MultiChapterQueueModal';
 import {ChapterCreateModal} from './ChapterCreateModal';
 import {FontSelect} from './FontSelect';
 import {ManualCleanOverlay, SelectionInfo} from './ManualCleanOverlay';
@@ -305,7 +306,7 @@ export const ALL_PROJECT_STEPS = [
   {stepNum: 7, title: 'درج ترجمه', prepStep: 4, batchStep: 4},
 ];
 
-function BatchProgressBar({
+export function BatchProgressBar({
   progress,
   detail,
   onCancel,
@@ -966,6 +967,8 @@ export function BatchPanel({
     detail: '',
   });
   const exportAbortRef = useRef<AbortController | null>(null);
+  const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [queueRunning, setQueueRunning] = useState(false);
 
   const [filterWords, setFilterWords] = useState<FilterWordItem[]>(() => {
     try {
@@ -1253,7 +1256,11 @@ export function BatchPanel({
             void fetch(`/api/projects/${activeProjectId}/chapters/${chapterId}`)
               .then(r => (r.ok ? r.json() : null))
               .then(ch => {
-                if (!ignore) void scanFolderFiles(ch?.sourcePath);
+                if (ignore || !ch) return;
+                if (Array.isArray(ch.pages)) setPages(ch.pages);
+                if (typeof ch.translated === 'string') setTranslated(ch.translated);
+                if (Array.isArray(ch.outFiles)) setOutFiles(ch.outFiles);
+                void scanFolderFiles(ch.sourcePath);
               })
               .catch(() => {});
           }
@@ -1262,7 +1269,7 @@ export function BatchPanel({
           setActiveChapterId('');
           setFolderFiles([]);
         }
-        if (Array.isArray(proj.pages) && proj.pages.length > 0) {
+        if (!(Array.isArray(proj.chapters) && proj.chapters.length > 0) && Array.isArray(proj.pages) && proj.pages.length > 0) {
           setPages(proj.pages);
           if (typeof proj.translated === 'string') setTranslated(proj.translated);
           if (Array.isArray(proj.outFiles)) setOutFiles(proj.outFiles);
@@ -1550,6 +1557,7 @@ export function BatchPanel({
   useEffect(() => {
     if (restored.current) return;
     restored.current = true;
+    if (localStorage.getItem('t4_active_project_id')) return;
     try {
       const saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null');
       if (saved && Array.isArray(saved.pages) && saved.pages.length) {
@@ -3756,6 +3764,14 @@ export function BatchPanel({
               <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
                 <button
                   type="button"
+                  className="batch-btn-compact ocr"
+                  disabled={!activeProjectId || chapters.length === 0}
+                  onClick={() => setQueueModalOpen(true)}
+                >
+                  {queueRunning ? 'صف گروهی در حال اجرا…' : 'عملیات گروهی'}
+                </button>
+                <button
+                  type="button"
                   className="batch-btn-compact ghost"
                   onClick={async () => {
                     if (!activeProjectId) return;
@@ -4762,6 +4778,23 @@ export function BatchPanel({
         </section>
         )}
       </section>
+
+      {activeProjectId && (
+        <MultiChapterQueueModal
+          open={queueModalOpen}
+          projectId={activeProjectId}
+          onClose={() => setQueueModalOpen(false)}
+          onRunningChange={running => setQueueRunning(running)}
+          onChaptersUpdated={() => {
+            void fetch(`/api/projects/${activeProjectId}/chapters`)
+              .then(r => (r.ok ? r.json() : null))
+              .then(list => {
+                if (Array.isArray(list)) setChapters(list);
+              })
+              .catch(() => {});
+          }}
+        />
+      )}
 
       <BatchOcrModal
         open={previewModalOpen}

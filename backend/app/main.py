@@ -3720,6 +3720,32 @@ def get_project_chapter(project_id: str, chapter_id: str) -> dict:
     ch = pm.get_chapter(project_id, chapter_id)
     if ch is None:
         raise HTTPException(404, "چپتر یافت نشد.")
+    pages = ch.get("pages") or []
+    if pages and any((not pg.get("text") and not pg.get("noText") and pg.get("jobId")) for pg in pages):
+        from app.batch_queue import format_source_items, build_batch_text
+        healed = []
+        changed = False
+        for pg in pages:
+            pg = dict(pg)
+            if not pg.get("text") and not pg.get("noText") and pg.get("jobId"):
+                try:
+                    src = translation_source(pg["jobId"])
+                    items = src.get("items") or []
+                    txt = format_source_items(items)
+                    pg["revision"] = src.get("revision") or ""
+                    pg["text"] = txt
+                    pg["sourceItems"] = items
+                    pg["noText"] = not bool(txt.strip())
+                    pg["state"] = "done" if pg["noText"] else "extracted"
+                    changed = True
+                except Exception:
+                    pass
+            healed.append(pg)
+        if changed:
+            ch = pm.save_chapter_state(
+                project_id, chapter_id,
+                {"pages": healed, "combined": build_batch_text(healed)},
+            ) or ch
     return ch
 
 
@@ -3751,6 +3777,65 @@ def delete_project_chapter(project_id: str, chapter_id: str) -> dict:
     return {"id": chapter_id, "ok": True}
 
 
+
+
+class BatchQueueInput(BaseModel):
+    stage: str
+    chapterIds: list[str]
+
+
+def _queue_handlers():
+    from app.batch_queue import QueueHandlers
+
+    async def _translation_source(job_id: str) -> dict:
+        return await asyncio.to_thread(translation_source, job_id)
+
+    async def _save_translations(job_id: str, rev: str, text: str, promo: str) -> dict:
+        return await save_translation(
+            job_id,
+            TranslationInput(sourceRevision=rev or None, text=text, promo=promo),
+        )
+
+    async def _clean(job_id: str) -> dict:
+        return await clean_job(job_id, CleanInput())
+
+    return QueueHandlers(
+        read_image_from_path=_read_image_from_path,
+        slice_job=lambda job_id: batch_slice(SliceInput(jobId=job_id)),
+        run_ocr=run_ocr,
+        translation_source=_translation_source,
+        save_translations=_save_translations,
+        run_clean=_clean,
+        run_render=render_job,
+    )
+
+
+@app.get("/api/projects/{project_id}/batch-queue")
+def get_project_batch_queue(project_id: str) -> dict:
+    from app.batch_queue import queue_manager
+    return queue_manager.get_status(project_id)
+
+
+@app.post("/api/projects/{project_id}/batch-queue")
+async def start_project_batch_queue(project_id: str, data: BatchQueueInput) -> dict:
+    from app.batch_queue import queue_manager
+    try:
+        return queue_manager.start(
+            project_id=project_id,
+            stage=data.stage,
+            chapter_ids=data.chapterIds,
+            handlers=_queue_handlers(),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.post("/api/projects/{project_id}/batch-queue/cancel")
+def cancel_project_batch_queue(project_id: str) -> dict:
+    from app.batch_queue import queue_manager
+    return queue_manager.cancel(project_id)
 
 
 # Only enabled by the packaged desktop launcher; development uses Vite separately.
