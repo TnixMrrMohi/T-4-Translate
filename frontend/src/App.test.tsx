@@ -1790,7 +1790,7 @@ describe('ویرایش تک‌تک متن‌های درج‌شده (چیدمان
       {timeout: 3000});
   });
 
-  it('«بازنشانی همه» چیدمان دستی را پاک می‌کند', async () => {
+  it('تغییر چرخش در چیدمان دستی ذخیره می‌شود', async () => {
     const {calls, user} = await openEditor();
 
     const picker = await screen.findByLabelText('انتخاب متن برای ویرایش');
@@ -1799,9 +1799,6 @@ describe('ویرایش تک‌تک متن‌های درج‌شده (چیدمان
     await user.clear(rotation);
     await user.type(rotation, '30');
     await waitFor(() => expect(lastLayoutPut(calls)?.blocks?.['2']?.rotation).toBe(30));
-
-    await user.click(screen.getByRole('button', {name: 'بازنشانی همه'}));
-    await waitFor(() => expect(lastLayoutPut(calls)?.blocks).toEqual({}));
   });
 
   it('پنجرهٔ بزرگ ویرایش باز می‌شود و با Esc بسته می‌شود', async () => {

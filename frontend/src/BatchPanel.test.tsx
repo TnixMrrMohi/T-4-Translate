@@ -267,7 +267,7 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
-    const extractBtn = screen.getByRole('button', {name: '🚀 آغاز پردازش'});
+    const extractBtn = screen.getByRole('button', {name: 'آغاز پردازش'});
     expect(extractBtn).toBeInTheDocument();
     expect(screen.getByRole('button', {name: '→ بازگشت به مرحله ۳'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: '💾 ذخیره کار'})).toBeInTheDocument();
@@ -639,7 +639,7 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     // دکمه‌های بالای کارت
     expect(screen.queryByRole('button', {name: 'بزرگ‌نمایی تصویرهای پاک‌شده'})).toBeNull();
-    expect(screen.getByRole('button', {name: 'پاک‌سازی مجدد همهٔ صفحه‌ها'})).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'آغاز پردازش مجدد'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'بزرگ‌نمایی'})).toBeInTheDocument();
 
     // ابزارهای پاک‌سازی و ترمیم دستی
@@ -648,7 +648,7 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     // فعال‌کردن قلم‌مو
     fireEvent.click(screen.getByRole('button', {name: '🖌️ قلم‌مو'}));
-    expect(screen.getByRole('button', {name: '✕ غیرفعال‌سازی'})).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: '🖌️ قلم‌مو'})).toHaveClass('is-active');
 
     // دکمه‌های ناوبری پایین کارت
     expect(screen.getByRole('button', {name: '→ مرحلهٔ قبل: ترجمهٔ فارسی'})).toBeInTheDocument();
@@ -664,25 +664,19 @@ describe('ورود به مرحلهٔ ۴', () => {
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
 
-    // صفحه با state done مستقیماً در مرحله ۵ باز می‌شود
-    gotoBatchStep(8, 'مقایسه');
-    expect(await screen.findByRole('heading', {name: 'مرحله ۸: مقایسه'})).toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'بزرگ‌نمایی خروجی فصل'})).toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'ویرایش مجدد ترجمه'})).toBeInTheDocument();
-
-    // بازگشت به مرحلهٔ ۵ (ترجمه)
-    fireEvent.click(screen.getByRole('button', {name: 'ویرایش مجدد ترجمه'}));
+    // رفتن به مرحلهٔ ۵ (ترجمه)
+    gotoBatchStep(5, 'ترجمهٔ فارسی');
     expect(screen.getByRole('heading', {name: 'مرحله ۵: ترجمهٔ فارسی'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'ذخیرهٔ ترجمه و ادامه ←'})).toBeInTheDocument();
 
     // رفتن به مرحلهٔ ۷ از ستون مراحل
     gotoBatchStep(7, 'درج ترجمه');
     expect(screen.getByRole('heading', {name: 'مرحله ۷: درج ترجمه'})).toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'بزرگ‌نمایی تصویرهای ترجمه‌شده'})).toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'ادامه به مقایسه و خروجی ←'})).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'بزرگ‌نمایی تصویر'})).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'دانلود ZIP الگوی سایت (پوشهٔ چپتر)'})).toBeInTheDocument();
   });
 
-  it('دانلود خروجی مرحلهٔ ۸ از آدرس خود سرور انجام می‌شود، نه blob', async () => {
+  it('دانلود خروجی مرحلهٔ ۷ از آدرس خود سرور انجام می‌شود، نه blob', async () => {
     const posted: string[] = [];
     mockProjectApi(
       [{page: 1, name: 'page1.png', jobId: 'job-p1', revision: 'r1', text: '[1] Line 1', state: 'done'}],
@@ -706,13 +700,13 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
-    gotoBatchStep(8, 'مقایسه');
-    fireEvent.click((await screen.findAllByRole('button', {name: 'دانلود خروجی WebP (ZIP)'}))[0]);
+    gotoBatchStep(7, 'درج ترجمه');
+    fireEvent.click((await screen.findAllByRole('button', {name: 'دانلود ZIP الگوی سایت (پوشهٔ چپتر)'}))[0]);
 
     await waitFor(() => expect(clicked).toHaveLength(1));
     // آدرس همان فایلی است که سرور ساخته؛ دانلود در WebView2 هم به فایل تبدیل می‌شود.
     expect(posted).toEqual(['POST']);
-    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e1.zip', download: 't4-batch-webp.zip'});
+    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e1.zip', download: 't4-chapter-1.zip'});
     // صفحهٔ کهنه فقط گزارش می‌شود و خروجی ساخته می‌شود.
     expect(await screen.findByText(/صفحه تازه نبود/)).toBeInTheDocument();
     clickSpy.mockRestore();
@@ -742,16 +736,13 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     render(<WizardHarness onClose={() => {}} />);
     await openWorkspace();
-    gotoBatchStep(8, 'مقایسه');
+    gotoBatchStep(7, 'درج ترجمه');
     fireEvent.click((await screen.findAllByRole('button', {name: 'دانلود ZIP الگوی سایت (پوشهٔ چپتر)'}))[0]);
 
     await waitFor(() => expect(clicked).toHaveLength(1));
     // پوشهٔ چپتر از شمارهٔ چپتر می‌آید (در دادهٔ آزمایش «چپتر ۱»).
     expect(bodies[0].folder).toBe('1');
     expect(clicked[0]).toEqual({href: '/api/batch/export/file/e2.zip', download: 't4-chapter-1.zip'});
-    const status = (await screen.findByRole('status')).textContent ?? '';
-    expect(status).toContain('ZIP الگوی سایت ساخته شد');
-    expect(status).toContain('داخل پوشهٔ «1» (1/001.webp');
     clickSpy.mockRestore();
   });
 

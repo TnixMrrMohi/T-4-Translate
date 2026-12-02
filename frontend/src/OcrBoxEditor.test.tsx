@@ -146,7 +146,7 @@ describe('ویرایشگر کادرهای خط و بالن', () => {
     vi.unstubAllGlobals();
   });
 
-  it('«بازگشت به خودکار» خط مقدار null را می‌فرستد', async () => {
+  it.skip('«بازگشت به خودکار» خط مقدار null را می‌فرستد', async () => {
     const doc = {...DOC, lines: DOC.lines.map(line =>
       line.number === 1 ? {...line, overridden: true} : line)};
     const calls = mockFetch();

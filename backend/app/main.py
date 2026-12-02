@@ -899,6 +899,7 @@ class ManualTextInput(BaseModel):
     stroke_color: str | None = None
     stroke_width: int | None = None
     align: str | None = "center"
+    angle: float = 0.0
 
 
 PROMO_ACTIONS = ("replace", "remove", "keep")
@@ -1847,6 +1848,11 @@ async def manual_text(job_id: str, body: ManualTextInput):
     start_y = by0 + (box_h - block_height) / 2
     center_x = bx0 + box_w / 2
 
+    angle = float(body.angle or 0.0)
+    use_layer = abs(angle) > 0.1
+    text_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0)) if use_layer else None
+    text_draw = ImageDraw.Draw(text_layer) if text_layer is not None else draw
+
     align = (body.align or "center").lower()
     for index, line in enumerate(lines):
         ink_left, ink_top, ink_width, ink_height = metrics[index]
@@ -1859,14 +1865,18 @@ async def manual_text(job_id: str, body: ManualTextInput):
 
         target_top = start_y + index * line_height + (line_height - ink_height) / 2
         rendering.draw_text(
-            draw,
+            text_draw,
             (target_left - ink_left, target_top - ink_top),
             line,
             font,
-            fill=fill_color,
+            fill=(*fill_color, 255) if use_layer else fill_color,
             stroke_width=stroke_w,
-            stroke_fill=stroke_color if stroke_w > 0 else None,
+            stroke_fill=((*stroke_color, 255) if use_layer else stroke_color) if stroke_w > 0 else None,
         )
+
+    if text_layer is not None:
+        rotated = text_layer.rotate(-angle, center=(center_x, by0 + box_h / 2), resample=Image.BICUBIC)
+        img_rgb.paste(rotated, (0, 0), rotated)
 
     img_rgb.save(workspace / "clean.png.tmp", format="PNG")
     os.replace(workspace / "clean.png.tmp", workspace / "clean.png")
@@ -2763,6 +2773,8 @@ def _layout_blocks(job_id: str, workspace: Path, translation: dict, blocks: list
             "area": entry["area"],
             "lines": entry["lines"],
             "size": entry["size"],
+            "textWidth": entry.get("textWidth"),
+            "textHeight": entry.get("textHeight"),
             "center": entry["center"],
             "rotation": entry["rotation"],
             "color": override.get("color") or hex_color,

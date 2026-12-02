@@ -303,7 +303,6 @@ export const ALL_PROJECT_STEPS = [
   {stepNum: 5, title: 'ترجمهٔ فارسی', prepStep: 4, batchStep: 2},
   {stepNum: 6, title: 'پاک‌سازی', prepStep: 4, batchStep: 3},
   {stepNum: 7, title: 'درج ترجمه', prepStep: 4, batchStep: 4},
-  {stepNum: 8, title: 'مقایسه و خروجی', prepStep: 4, batchStep: 5},
 ];
 
 function BatchProgressBar({
@@ -721,11 +720,6 @@ function BatchOcrModal({
                   <span>{modalBrushSize}px</span>
                 </label>
               )}
-              {modalTool === 'patch' && !modalSelection && (
-                <span style={{fontSize: '11px', color: '#a0ffe0', marginInlineStart: '6px'}}>
-                  کادر قرمز را دور واترمارک بکشید و کادر آبی را روی بافت تمیز بگذارید.
-                </span>
-              )}
               {modalTool === 'text' && (
                 <div className="manual-text-panel" role="group" aria-label="تنظیمات درج متن" style={{display: 'inline-flex', alignItems: 'center', gap: '6px', margin: '0 4px'}}>
                   <input
@@ -832,7 +826,7 @@ function BatchOcrModal({
         >
           {pages.map((p, idx) => (
             <div key={p.jobId} style={{position: 'relative', width: '100%', lineHeight: 0}}>
-              <span className="batch-stream-tag">{idx + 1}. {p.name}</span>
+              {kind !== 'render' && <span className="batch-stream-tag">{idx + 1}. {p.name}</span>}
               {kind === 'render' ? (
                 <ChapterPage
                   jobId={p.jobId}
@@ -947,6 +941,19 @@ export function BatchPanel({
   const runJobIdsRef = useRef<string[]>([]);
   const [conflictPage, setConflictPage] = useState<{page: BatchPage; index: number} | null>(null);
   const [cleanPreviewOpen, setCleanPreviewOpen] = useState(false);
+  const [renderPreviewOpen, setRenderPreviewOpen] = useState(false);
+  const [showAllRenderPages, setShowAllRenderPages] = useState(false);
+  const [renderDone, setRenderDone] = useState(false);
+  const [cleanDone, setCleanDone] = useState(false);
+
+  useEffect(() => {
+    if (batchStep === 3 && !busy && pages.some(p => p.state === 'done')) {
+      setCleanDone(true);
+    }
+    if (batchStep === 4 && !busy && pages.some(p => p.state === 'done')) {
+      setRenderDone(true);
+    }
+  }, [batchStep, busy, pages]);
   const currentRunningJobId = useRef<string | null>(null);
   const [cancelPending, setCancelPending] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
@@ -958,6 +965,7 @@ export function BatchPanel({
     label: '',
     detail: '',
   });
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   const [filterWords, setFilterWords] = useState<FilterWordItem[]>(() => {
     try {
@@ -1399,6 +1407,7 @@ export function BatchPanel({
           stroke_color: customStroke ? (customColor === '#ffffff' ? '#000000' : '#ffffff') : undefined,
           stroke_width: customStroke ? 2 : 0,
           align: customAlign,
+          angle: activeSelection.angle ?? 0,
         }),
       });
 
@@ -1548,6 +1557,8 @@ export function BatchPanel({
         setPages(loaded);
         const trans = typeof saved.translated === 'string' ? saved.translated : '';
         setTranslated(trans);
+        if (typeof saved.cleanDone === 'boolean') setCleanDone(saved.cleanDone);
+        if (typeof saved.renderDone === 'boolean') setRenderDone(saved.renderDone);
         if (Array.isArray(saved.files)) setOutFiles(saved.files);
         if (saved.promo === 'remove' || saved.promo === 'replace') {
           setPromoAction(saved.promo);
@@ -1558,7 +1569,7 @@ export function BatchPanel({
           localStorage.setItem(SLANTED_KEY, saved.filterSlanted ? 'true' : 'false');
         }
         const done = loaded.filter(p => p.state === 'done').length;
-        if (done > 0) setBatchStep(5);
+        if (done > 0) setBatchStep(4);
         else if (trans.trim()) setBatchStep(3);
         else setBatchStep(2);
       }
@@ -1569,9 +1580,10 @@ export function BatchPanel({
   const quotaWarnedRef = useRef(false);
   useEffect(() => {
     if (!restored.current) return;
+    const allDone = pages.length > 0 && pages.every(p => p.state === 'done');
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(STORE_KEY, JSON.stringify({pages, translated, files: outFiles, promo: promoAction, filterSlanted}));
+        localStorage.setItem(STORE_KEY, JSON.stringify({pages, translated, files: outFiles, promo: promoAction, filterSlanted, cleanDone, renderDone}));
       } catch (err) {
         if (err instanceof DOMException && (err.name === 'QuotaExceededError' || err.code === 22)) {
           try {
@@ -1593,7 +1605,7 @@ export function BatchPanel({
           }
         }
       }
-    }, 600);
+    }, allDone ? 0 : 600);
     return () => window.clearTimeout(timer);
   }, [pages, translated, outFiles, promoAction, filterSlanted]);
 
@@ -2232,6 +2244,7 @@ export function BatchPanel({
   async function run(only?: string[], phase: 'clean' | 'render' | 'full' = 'full') {
     if (busy || !pages.length) return;
     setMessage('');
+    if (phase === 'clean') setRenderDone(false);
     const targetIds = only;
     const targets = pages.filter(page => !targetIds || targetIds.includes(page.jobId));
     const parts = splitBatchText(translated);
@@ -2380,7 +2393,7 @@ export function BatchPanel({
       ? `${ok} صفحه پردازش شد و ${bad} صفحه ناموفق ماند؛ کنار هر صفحهٔ ناموفق دکمهٔ «تلاش دوباره» هست.`
       : '');
     if (ok > 0) {
-      if (phase === 'full') setBatchStep(5);
+      if (phase === 'full') setBatchStep(4);
     }
   }
 
@@ -2393,13 +2406,23 @@ export function BatchPanel({
     const zipMsg = stage('zip', `${outFiles.length} فایل`);
     setProgress(zipMsg);
     setBatchProgress({
-      fraction: 1.0,
+      fraction: 0.05,
       label: 'در حال ساخت فایل ZIP خروجی…',
       detail: zipMsg,
     });
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    const progressTimer = window.setInterval(() => {
+      setBatchProgress(prev => {
+        if (prev.fraction >= 0.92) return prev;
+        const next = prev.fraction + (0.92 - prev.fraction) * 0.09;
+        return {...prev, fraction: next};
+      });
+    }, 250);
     try {
       const response = await call('/api/batch/export/stage', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
+        signal: controller.signal,
         body: JSON.stringify({
           items: outFiles
             .filter(file => file.pieces.every(piece => pages.find(p => p.jobId === piece.jobId)?.state === 'done'))
@@ -2422,16 +2445,14 @@ export function BatchPanel({
           ...(folder ? {folder} : {}),
         }),
       }, 'ساخت ZIP');
+      setBatchProgress(prev => ({...prev, fraction: 1.0}));
       const staged = await response.json() as {url?: string; exportId?: string; stale?: string[]; warnings?: string[]};
       const archiveName = folder ? `t4-chapter-${folder}.zip` : 't4-batch-webp.zip';
       downloadUrl(staged.url || `/api/batch/export/file/${staged.exportId}.zip`, archiveName);
       const stateOf = (jobId: string) => pages.find(p => p.jobId === jobId)?.state;
       const skipped = outFiles.filter(file => !file.pieces.every(piece => stateOf(piece.jobId) === 'done'));
       const stale = staged.stale ?? [];
-      const built = outFiles.length - skipped.length;
-      const notes = [folder
-        ? `ZIP الگوی سایت ساخته شد: ${built} تصویر داخل پوشهٔ «${folder}» (${folder}/001.webp، ${folder}/002.webp …) و دانلودش شروع شد.`
-        : `ZIP با ${built} تصویر WebP ساخته شد و دانلودش شروع شد.`];
+      const notes: string[] = [];
       if (stale.length) {
         // یک صفحهٔ قدیمی/بدون درج دیگر کل خروجی را نمی‌شکند؛ فقط یادآوری می‌شود.
         const names = stale.slice(0, 5).join('، ') + (stale.length > 5 ? ' …' : '');
@@ -2442,10 +2463,14 @@ export function BatchPanel({
       }
       // سقف‌های سایت (۵۰۰ تصویر / ۲۰۰ مگابایت در هر ZIP) را سرور بررسی می‌کند.
       for (const warning of staged.warnings ?? []) notes.push(warning);
-      setMessage(notes.join(' '));
+      if (notes.length) setMessage(notes.join(' '));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'دانلود ناموفق بود.');
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setMessage(error instanceof Error ? error.message : 'دانلود ناموفق بود.');
+      }
     } finally {
+      window.clearInterval(progressTimer);
+      if (exportAbortRef.current === controller) exportAbortRef.current = null;
       setBusy(null);
       setProgress('');
       setBatchProgress({fraction: 0, label: '', detail: ''});
@@ -2591,6 +2616,7 @@ export function BatchPanel({
   const renderManualToolbar = () => (
     <div className="manual-toolbar" role="toolbar" aria-label="ابزارهای پاک‌سازی و ترمیم دستی">
       <span className="manual-toolbar-label">ترمیم دستی:</span>
+      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'brush') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'brush' ? 'is-active' : ''}`}
@@ -2603,6 +2629,8 @@ export function BatchPanel({
       >
         🖌️ قلم‌مو
       </button>
+      )}
+      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'box') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'box' ? 'is-active' : ''}`}
@@ -2615,6 +2643,8 @@ export function BatchPanel({
       >
         🔲 کادر انتخابی
       </button>
+      )}
+      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'patch') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'patch' ? 'is-active' : ''}`}
@@ -2627,6 +2657,8 @@ export function BatchPanel({
       >
         🩹 وصله (الگوبرداری)
       </button>
+      )}
+      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'text') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'text' ? 'is-active' : ''}`}
@@ -2639,7 +2671,8 @@ export function BatchPanel({
       >
         ✍️ درج متن
       </button>
-      {manualTool === 'brush' && (
+      )}
+      {!manualCleanBusy && !activeSelection && manualTool === 'brush' && (
         <label className="manual-brush-slider">
           اندازه:
           <input
@@ -2652,29 +2685,20 @@ export function BatchPanel({
           <span>{brushSize}px</span>
         </label>
       )}
-      {manualTool === 'patch' && !activeSelection && (
-        <span style={{fontSize: '12px', color: '#a0ffe0', marginInlineStart: '6px'}}>
-          کادر قرمز را دور واترمارک بکشید و کادر آبی را روی بافت تمیز بگذارید.
-        </span>
-      )}
-      {manualTool === 'text' && !activeSelection && (
-        <span style={{fontSize: '12px', color: '#c084fc', marginInlineStart: '6px'}}>
-          کادر متن را روی بالن یا تصویر بکشید و متن فارسی را در کادر زیر بنویسید.
-        </span>
-      )}
       {manualTool === 'text' && (
-        <div className="manual-text-panel" role="group" aria-label="تنظیمات درج متن">
-          <div className="manual-text-row">
+        <div className="manual-text-panel" role="group" aria-label="تنظیمات درج متن" style={{display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flex: '1 1 100%', width: '100%', padding: '6px 10px'}}>
+          <div className="manual-text-row" style={{flex: '0 1 32%', minWidth: '180px'}}>
             <textarea
               className="manual-text-input"
               placeholder="متن فارسی دیالوگ را اینجا بنویسید..."
               value={customText}
               onChange={e => setCustomText(e.target.value)}
-              rows={2}
+              rows={1}
               dir="rtl"
+              style={{minHeight: '32px', resize: 'vertical'}}
             />
           </div>
-          <div className="manual-text-controls">
+          <div className="manual-text-controls" style={{flex: '1 1 64%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px'}}>
             <div className="manual-text-group">
               <label>فونت:</label>
               <FontSelect
@@ -2693,7 +2717,21 @@ export function BatchPanel({
                 className="ghost small"
                 onClick={() => setCustomFontSize(s => Math.max(10, s - 2))}
               >−</button>
-              <span className="manual-text-size-val">{customFontSize}</span>
+              <input
+                type="number"
+                min={10}
+                max={100}
+                value={customFontSize}
+                onChange={e => {
+                  const val = parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val)) {
+                    setCustomFontSize(Math.max(10, Math.min(100, val)));
+                  }
+                }}
+                aria-label="اندازه فونت"
+                className="manual-text-size-val"
+                style={{width: '48px', textAlign: 'center', padding: '2px 4px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(15,23,42,0.7)', color: '#fff'}}
+              />
               <button
                 type="button"
                 className="ghost small"
@@ -2731,32 +2769,23 @@ export function BatchPanel({
               <label>چیدمان:</label>
               <button
                 type="button"
-                className={`ghost small${customAlign === 'center' ? ' is-active' : ''}`}
-                onClick={() => setCustomAlign('center')}
-              >
-                وسط‌چین
-              </button>
-              <button
-                type="button"
                 className={`ghost small${customAlign === 'right' ? ' is-active' : ''}`}
                 onClick={() => setCustomAlign('right')}
               >
                 راست‌چین
               </button>
+              <button
+                type="button"
+                className={`ghost small${customAlign === 'center' ? ' is-active' : ''}`}
+                onClick={() => setCustomAlign('center')}
+              >
+                وسط‌چین
+              </button>
             </div>
-            <button
-              type="button"
-              className="ocr small"
-              disabled={manualCleanBusy || !activeSelection?.box || !customText.trim()}
-              onClick={() => void handleApplyText()}
-              title="درج متن فارسی روی کادر انتخاب‌شده"
-            >
-              ✨ درج متن روی تصویر
-            </button>
           </div>
         </div>
       )}
-      {activeSelection && (
+      {!manualCleanBusy && activeSelection && (
         <div className="manual-action-pill">
           <span style={{fontSize: '12px', color: '#00ffcc', fontWeight: 600}}>
             {activeSelection.pageName || 'ناحیه انتخاب‌شده'}:
@@ -2787,31 +2816,6 @@ export function BatchPanel({
             ✕ لغو
           </button>
         </div>
-      )}
-      {manualTool !== 'none' && (
-        <button
-          type="button"
-          className="ghost small"
-          onClick={handleUndoClean}
-          disabled={manualCleanBusy}
-          title="بازگردانی آخرین تغییر پاک‌سازی"
-          style={{padding: '3px 8px', fontSize: '12px'}}
-        >
-          ↩️ Undo
-        </button>
-      )}
-      {manualTool !== 'none' && (
-        <button
-          type="button"
-          className="ghost small"
-          onClick={() => {
-            setManualTool('none');
-            setActiveSelection(null);
-            setClearSignal(c => c + 1);
-          }}
-        >
-          ✕ غیرفعال‌سازی
-        </button>
       )}
       {manualStatus && (
         <span style={{fontSize: '11px', color: '#00ffcc', marginInlineStart: '6px'}}>
@@ -2885,13 +2889,23 @@ export function BatchPanel({
           <nav className="compact-step-nav" aria-label="ناوبری فشرده مراحل">
             <span style={{fontSize: '12px', color: '#94a3b8', marginInlineEnd: '4px'}}>مراحل:</span>
             {projectStepRows.map(row => (
-              <span
+              <button
                 key={row.item.stepNum}
+                type="button"
                 className={`compact-step-pill ${row.state === 'current' ? 'is-current' : row.state === 'done' ? 'is-done' : ''}`}
-                title={row.item.title}
+                disabled={!row.canGo}
+                style={{cursor: row.canGo ? 'pointer' : 'not-allowed', opacity: row.canGo ? 1 : 0.5}}
+                onClick={() => {
+                  if (row.item.stepNum === 4 && folderFiles.length === 0 && pages.length === 0) {
+                    showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
+                    return;
+                  }
+                  setBatchStep(row.stepNumber);
+                }}
+                title={row.state === 'locked' ? 'برای باز شدن این مرحله، مرحلهٔ قبل را کامل کنید' : row.item.title}
               >
                 {row.item.stepNum}. {row.item.title}
-              </span>
+              </button>
             ))}
             <button
               type="button"
@@ -3758,10 +3772,6 @@ export function BatchPanel({
               </div>
             </div>
 
-            <p style={{margin: '0', color: '#94a3b8', fontSize: '0.88rem'}}>
-              لطفاً چپتری را که می‌خواهید روی تصاویر آن کار کنید انتخاب نمایید:
-            </p>
-
             {chapters.length === 0 ? (
               <div style={{color: '#f87171', padding: '12px 0'}}>
                 هنوز هیچ چپتری در این پروژه یافت نشد. لطفاً در مرحلهٔ ۲ چپترها را دانلود یا داخل پوشه کپی کنید.
@@ -3920,7 +3930,7 @@ export function BatchPanel({
                         ? 'استخراج دوبارهٔ تصویرها؛ خروجی نو جای خروجی قبلی همین چپتر را می‌گیرد'
                         : 'شروع استخراج متن تصویرها'}
                     >
-                      {existingExtract ? '🔁 آغاز پردازش مجدد' : '🚀 آغاز پردازش'}
+                      {existingExtract ? 'آغاز پردازش مجدد' : 'آغاز پردازش'}
                     </button>
                   )}
                 </div>
@@ -4209,7 +4219,7 @@ export function BatchPanel({
                         aria-label="بزرگ‌نمایی"
                         title="بزرگ‌نمایی پیوستهٔ فصل"
                       >
-                        بزرگ‌نمایی 🔍
+                        بزرگ‌نمایی تصویر
                       </button>
                     </div>
 
@@ -4241,7 +4251,7 @@ export function BatchPanel({
                       ))}
                     </div>
 
-                    <div className="step2-image-footer">
+                    <div className="wizard-nav" style={{marginTop: 'auto', paddingTop: '6px', borderTop: '1px solid rgba(255, 255, 255, 0.08)'}}>
                       <button type="button" className="ghost" disabled={busy !== null} onClick={() => setBatchStep(1)}>
                         → مرحلهٔ قبل: انتخاب تصویر
                       </button>
@@ -4332,29 +4342,31 @@ export function BatchPanel({
 
           {batchStep === 3 && (
             <>
-              <h2 className="wizard-title">مرحله ۶: پاک‌سازی</h2>
+              <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginBottom: '12px'}}>
+                <h2 className="wizard-title" style={{margin: 0}}>مرحله ۶: پاک‌سازی</h2>
+                {!busy && (
+                  <button
+                    type="button"
+                    className="batch-btn-compact ocr"
+                    disabled={needsTranslation && !translated.trim()}
+                    onClick={() => void run(undefined, 'clean')}
+                    title="اجرای مجدد پاک‌سازی برای همهٔ صفحات"
+                  >
+                    آغاز پردازش مجدد
+                  </button>
+                )}
+              </div>
 
-              {!busy && (
+              {!busy && failedPages.length > 0 && (
                 <div className="wizard-nav start">
                   <button
                     type="button"
                     className="ghost"
                     disabled={needsTranslation && !translated.trim()}
-                    onClick={() => void run(undefined, 'clean')}
-                    title="اجرای مجدد پاک‌سازی برای همهٔ صفحات"
+                    onClick={() => void run(failedPages.map(page => page.jobId), 'clean')}
                   >
-                    پاک‌سازی مجدد همهٔ صفحه‌ها
+                    تلاش دوباره برای صفحه‌های ناموفق ({failedPages.length})
                   </button>
-                  {failedPages.length > 0 && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={needsTranslation && !translated.trim()}
-                      onClick={() => void run(failedPages.map(page => page.jobId), 'clean')}
-                    >
-                      تلاش دوباره برای صفحه‌های ناموفق ({failedPages.length})
-                    </button>
-                  )}
                 </div>
               )}
 
@@ -4369,26 +4381,26 @@ export function BatchPanel({
               )}
 
               {pages.length > 0 && (
-                <div>
-                  <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '8px 0 4px'}}>
+                <div style={{background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '12px', padding: '12px 14px', marginBottom: '12px'}}>
+                  <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px'}}>
                     <h3 style={{margin: 0, fontSize: '13px', color: '#9bf3cc'}}>
                       وضعیت صفحات فصل ({pages.filter(p => p.state === 'done').length} از {pages.length} آماده)
                     </h3>
                     {pages.length > 3 && (
                       <button
                         type="button"
-                        className="ghost small"
+                        className="batch-btn-compact ghost"
                         onClick={() => setShowAllCleanList(prev => !prev)}
-                        style={{fontSize: '12px', padding: '3px 10px'}}
+                        style={{fontSize: '11px', padding: '2px 8px'}}
                       >
                         {showAllCleanList ? 'بستن فهرست ▴' : `مشاهده همه (${pages.length} تصویر) ▾`}
                       </button>
                     )}
                   </div>
-                  <ul className={`batch-list${showAllCleanList ? " is-scrollable" : ""}`} aria-label="فهرست وضعیت پاک‌سازی صفحات">
+                  <ul className={`batch-list${showAllCleanList ? " is-scrollable" : ""}`} style={{maxHeight: showAllCleanList ? '260px' : '110px', margin: 0}} aria-label="فهرست وضعیت پاک‌سازی صفحات">
                     {(showAllCleanList ? pages : pages.slice(0, 3)).map(page => (
-                      <li key={page.jobId} className={`batch-row is-${page.state}`}>
-                        <span>{page.page}. {page.name}{geometryDirty[page.jobId] && <em className="batch-dirty-tag"> کادر ویرایش‌شده</em>}</span>
+                      <li key={page.jobId} className={`batch-row is-${page.state}`} style={{padding: '4px 8px', fontSize: '0.84rem'}}>
+                        <span dir="ltr">{page.page}. {page.name}{geometryDirty[page.jobId] && <em className="batch-dirty-tag"> کادر ویرایش‌شده</em>}</span>
                         <span className="batch-row-state">
                           {page.state === 'done'
                             ? (isPlainPage(page) ? 'بدون متن (همان تصویر اصلی)' : 'آماده ✓')
@@ -4437,7 +4449,7 @@ export function BatchPanel({
                       aria-label="بزرگ‌نمایی"
                       title="بزرگ‌نمایی پیوستهٔ فصل"
                     >
-                      بزرگ‌نمایی تصویر 🔍
+                      بزرگ‌نمایی تصویر
                     </button>
                   </div>
                   {cleanPreviewOpen && (
@@ -4470,6 +4482,8 @@ export function BatchPanel({
                             tool={manualTool}
                             brushSize={brushSize}
                             textPreview={customText}
+                            textStyle={{fontSize: customFontSize, color: customColor, stroke: customStroke, align: customAlign}}
+                            onTextBoxResize={(scale) => setCustomFontSize(s => Math.max(10, Math.min(100, Math.round(s * scale))))}
                             clearSignal={clearSignal}
                             activeJobId={activeSelection?.jobId}
                             onSelectionChange={sel => {
@@ -4496,11 +4510,13 @@ export function BatchPanel({
                   </button>
                   <button
                     type="button"
-                    className="ocr"
+                    className="batch-btn-compact ocr"
                     disabled={needsTranslation && !translated.trim()}
                     onClick={() => {
                       setBatchStep(4);
-                      void run(undefined, 'render');
+                      if (!renderDone) {
+                        void run(undefined, 'render');
+                      }
                     }}
                   >
                     ادامه و درج ترجمه ←
@@ -4512,29 +4528,33 @@ export function BatchPanel({
 
           {batchStep === 4 && (
             <>
-              <h2 className="wizard-title">مرحله ۷: درج ترجمه</h2>
-
-              {!busy && (
-                <div className="wizard-nav start">
+              <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginBottom: '8px'}}>
+                <h2 className="wizard-title" style={{margin: 0}}>مرحله ۷: درج ترجمه</h2>
+                {!busy && (
                   <button
                     type="button"
-                    className="ghost"
+                    className="batch-btn-compact ocr"
                     disabled={needsTranslation && !translated.trim()}
                     onClick={() => void run(undefined, 'render')}
                     title="اجرای مجدد درج ترجمه برای همهٔ صفحات"
                   >
                     درج دوبارهٔ ترجمه روی همهٔ صفحه‌ها
                   </button>
+                )}
+              </div>
+
+              {!busy && (
+                <div className="wizard-nav start" style={{justifyContent: 'flex-start'}}>
                   <button
                     type="button"
-                    className="ghost"
+                    className="ghost small"
                     onClick={() => {
                       setPreviewModalKind('render');
                       setPreviewModalOpen(true);
                     }}
                     title="نمایش پیوستهٔ تصویرهای ترجمه‌شدهٔ تمام صفحات"
                   >
-                    بزرگ‌نمایی تصویرهای ترجمه‌شده
+                    بزرگ‌نمایی تصویر
                   </button>
                   {failedPages.length > 0 && (
                     <button
@@ -4592,6 +4612,7 @@ export function BatchPanel({
               {!busy && pages.some(p => p.state === 'done') ? (
                 <>
                   {renderManualToolbar()}
+                  <div id="stage7-text-editor-slot" style={{position: 'sticky', top: '8px', zIndex: 8}} />
                   <div className="chapter-view" aria-label="نمای فصل و ویرایش متن‌ها">
                     {pages.filter(page => page.state === 'done').map(page => (
                       <ChapterPage
@@ -4604,6 +4625,8 @@ export function BatchPanel({
                         tool={manualTool}
                         brushSize={brushSize}
                         textPreview={customText}
+                            textStyle={{fontSize: customFontSize, color: customColor, stroke: customStroke, align: customAlign}}
+                            onTextBoxResize={(scale) => setCustomFontSize(s => Math.max(10, Math.min(100, Math.round(s * scale))))}
                         clearSignal={clearSignal}
                         activeJobId={activeSelection?.jobId}
                         onSelectionChange={setActiveSelection}
@@ -4615,6 +4638,16 @@ export function BatchPanel({
                   </div>
                 </>
               ) : pages.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    className="ghost small"
+                    onClick={() => setRenderPreviewOpen(v => !v)}
+                    style={{width: 'fit-content', padding: '4px 10px', fontSize: '12px', marginBottom: renderPreviewOpen ? '8px' : '0'}}
+                  >
+                    {renderPreviewOpen ? '▼ بستن پیش‌نمایش لایو' : '◀ مشاهدهٔ تصویر لایو'}
+                  </button>
+                  {renderPreviewOpen && (
                 <figure className="preview-card" style={{'--preview-ratio': '3 / 4'} as React.CSSProperties}>
                   <figcaption>
                     <button
@@ -4635,10 +4668,6 @@ export function BatchPanel({
                     tabIndex={0}
                     role="region"
                     aria-label="پیش‌نمایش پیوستهٔ تصویرهای ترجمه‌شدهٔ فصل"
-                    onClick={() => {
-                      setPreviewModalKind('render');
-                      setPreviewModalOpen(true);
-                    }}
                   >
                     {pages.map((p, idx) => (
                       <div key={p.jobId} className="batch-stream-item">
@@ -4660,7 +4689,57 @@ export function BatchPanel({
                       </div>
                     ))}
                   </div>
+                  {pages.length > 3 && (
+                    <div style={{display: 'flex', justifyContent: 'center', padding: '6px'}}>
+                      <button
+                        type="button"
+                        className="ghost small"
+                        onClick={() => setShowAllRenderPages(v => !v)}
+                      >
+                        {showAllRenderPages ? 'بستن فهرست ▴' : `مشاهده همه (${pages.length} تصویر) ▾`}
+                      </button>
+                    </div>
+                  )}
                 </figure>
+                  )}
+                </div>
+              )}
+
+              {busy === 'export' && (
+                <Overlay label="در حال ساخت فایل ZIP خروجی">
+                  <div style={{display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%'}}>
+                    <div style={{
+                      background: '#0b1220',
+                      border: '1px solid rgba(0, 255, 204, 0.35)',
+                      borderRadius: '14px',
+                      padding: '22px 24px',
+                      maxWidth: '440px',
+                      width: '90vw',
+                      boxShadow: '0 20px 50px rgba(0, 0, 0, 0.65)',
+                    }}>
+                      <h3 style={{margin: '0 0 14px', fontSize: '15px', color: '#9bf3cc', textAlign: 'center'}}>
+                        در حال ساخت فایل ZIP خروجی…
+                      </h3>
+                      <BatchProgressBar
+                        progress={batchProgress}
+                        detail={batchProgress.detail || progress}
+                        ariaLabel="پیشرفت ساخت ZIP خروجی"
+                      />
+                      <div style={{display: 'flex', justifyContent: 'flex-end', marginTop: '12px'}}>
+                        <button
+                          type="button"
+                          className="batch-btn-compact ghost"
+                          onClick={() => {
+                            exportAbortRef.current?.abort();
+                            setBusy(null);
+                          }}
+                        >
+                          لغو
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </Overlay>
               )}
 
               {!busy && (
@@ -4672,113 +4751,9 @@ export function BatchPanel({
                     type="button"
                     className="ocr"
                     disabled={doneCount === 0}
-                    onClick={() => setBatchStep(5)}
+                    onClick={() => void exportZip('site')}
                   >
-                    ادامه به مقایسه و خروجی ←
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-
-          {batchStep === 5 && (
-            <>
-              <h2 className="wizard-title">مرحله ۸: مقایسه</h2>
-
-              {!busy && (
-                <div className="wizard-nav start">
-                  <button type="button" className="ocr" disabled={doneCount === 0} onClick={() => void exportZip()}>
-                    دانلود خروجی WebP (ZIP)
-                  </button>
-                  <button type="button" className="ghost" disabled={doneCount === 0} onClick={() => void exportZip('site')}>
                     دانلود ZIP الگوی سایت (پوشهٔ چپتر)
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => {
-                      setPreviewModalKind('render');
-                      setPreviewModalOpen(true);
-                    }}
-                  >
-                    بزرگ‌نمایی خروجی فصل
-                  </button>
-                  <button type="button" className="ghost" onClick={() => setBatchStep(2)}>
-                    ویرایش مجدد ترجمه
-                  </button>
-                </div>
-              )}
-
-              {busy === 'export' && (
-                <BatchProgressBar
-                  progress={batchProgress}
-                  detail={batchProgress.detail || progress}
-                  ariaLabel="پیشرفت ساخت ZIP خروجی"
-                />
-              )}
-
-              {pages.length > 0 && (
-                <figure className="preview-card" style={{'--preview-ratio': '3 / 4'} as React.CSSProperties}>
-                  <figcaption>
-                    <button
-                      type="button"
-                      className="ghost small"
-                      onClick={() => {
-                        setPreviewModalKind('render');
-                        setPreviewModalOpen(true);
-                      }}
-                      aria-label="بزرگ‌نمایی"
-                      title="بزرگ‌نمایی پیوستهٔ خروجی فصل"
-                    >
-                      بزرگ‌نمایی تصویر
-                    </button>
-                    <span className="fonts-note">
-                      {pages.filter(p => p.state === 'done').length} تصویر آمادهٔ خروجی
-                    </span>
-                  </figcaption>
-                  <div
-                    className="preview-thumb is-scroll batch-stream"
-                    tabIndex={0}
-                    role="region"
-                    aria-label="پیش‌نمایش پیوستهٔ خروجی ترجمه‌شدهٔ فصل"
-                    onClick={() => {
-                      setPreviewModalKind('render');
-                      setPreviewModalOpen(true);
-                    }}
-                  >
-                    {pages.map((p, idx) => (
-                      <div key={p.jobId} className="batch-stream-item">
-                        <span className="batch-stream-tag">
-                          {idx + 1}. {p.name}
-                          {p.state === 'done' ? (isPlainPage(p) ? ' (بدون متن)' : ' ✓') : ''}
-                        </span>
-                        <img
-                          src={
-                            p.state === 'done'
-                              ? (isPlainPage(p)
-                                  ? `/api/jobs/${p.jobId}/display/source?width=800&v=${chapterVersion}`
-                                  : `/api/jobs/${p.jobId}/display/render?width=800&v=${chapterVersion}`)
-                              : `/api/jobs/${p.jobId}/display/clean?width=800&v=${chapterVersion}`
-                          }
-                          alt={`صفحهٔ ${p.page}: ${p.name}`}
-                          loading="lazy"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </figure>
-              )}
-
-              {!busy && (
-                <div className="wizard-nav">
-                  <button type="button" className="ghost" onClick={() => setBatchStep(4)}>
-                    → مرحلهٔ قبل: درج ترجمه
-                  </button>
-                  <button type="button" className="ghost" disabled={doneCount === 0} onClick={() => void exportZip('site')}>
-                    دانلود ZIP الگوی سایت (پوشهٔ چپتر)
-                  </button>
-                  <button type="button" className="ocr" disabled={doneCount === 0} onClick={() => void exportZip()}>
-                    دانلود خروجی WebP (ZIP)
                   </button>
                 </div>
               )}

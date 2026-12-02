@@ -12,6 +12,7 @@ export interface SelectionInfo {
     source_box: [number, number, number, number];
   };
   viewSize?: [number, number];
+  angle?: number;
 }
 
 export interface ManualCleanOverlayProps {
@@ -23,11 +24,19 @@ export interface ManualCleanOverlayProps {
   tool: 'brush' | 'box' | 'patch' | 'text' | 'none';
   brushSize: number;
   textPreview?: string;
+  textStyle?: {
+    fontSize?: number;
+    color?: string;
+    stroke?: boolean;
+    align?: 'center' | 'right' | 'left';
+    fontFamily?: string;
+  };
   disabled?: boolean;
   clearSignal?: number;
   activeJobId?: string | null;
   standalone?: boolean;
   onSelectionChange?: (selection: SelectionInfo | null) => void;
+  onTextBoxResize?: (scaleRatio: number) => void;
   onCleanDone?: () => void;
   onBusyChange?: (busy: boolean) => void;
   onClose?: () => void;
@@ -42,11 +51,13 @@ export function ManualCleanOverlay({
   tool,
   brushSize,
   textPreview,
+  textStyle,
   disabled = false,
   clearSignal,
   activeJobId,
   standalone,
   onSelectionChange,
+  onTextBoxResize,
   onCleanDone,
   onBusyChange,
   onClose,
@@ -60,6 +71,7 @@ export function ManualCleanOverlay({
   const [patchTarget, setPatchTarget] = useState<[number, number, number, number] | null>(null);
   const [patchSource, setPatchSource] = useState<[number, number, number, number] | null>(null);
   const [textBox, setTextBox] = useState<[number, number, number, number] | null>(null);
+  const [textAngle, setTextAngle] = useState<number>(0);
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
 
@@ -129,6 +141,7 @@ export function ManualCleanOverlay({
     setPatchTarget(null);
     setPatchSource(null);
     setTextBox(null);
+    setTextAngle(0);
   }, [targetW, targetH]);
 
   // هر بار که سیگنال پاک‌کردن از والد بیاید، کانواس پاک می‌شود
@@ -316,7 +329,35 @@ export function ManualCleanOverlay({
     }
   }, []);
 
-  const renderTextBox = useCallback((box: [number, number, number, number] | null, previewText?: string) => {
+  const hitTestTextHandle = useCallback((
+    pt: {x: number; y: number},
+    box: [number, number, number, number],
+    angle: number,
+  ): 'rot' | 'nw' | 'ne' | 'sw' | 'se' | null => {
+    const [x0, y0, x1, y1] = box;
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const rad = (angle * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rotPt = (lx: number, ly: number) => ({
+      x: cx + (lx - cx) * cos - (ly - cy) * sin,
+      y: cy + (lx - cx) * sin + (ly - cy) * cos,
+    });
+    const handles: Array<{id: 'rot' | 'nw' | 'ne' | 'sw' | 'se'; x: number; y: number}> = [
+      {id: 'rot', ...rotPt(cx, y0 - 24)},
+      {id: 'nw', ...rotPt(x0, y0)},
+      {id: 'ne', ...rotPt(x1, y0)},
+      {id: 'sw', ...rotPt(x0, y1)},
+      {id: 'se', ...rotPt(x1, y1)},
+    ];
+    for (const h of handles) {
+      if (Math.hypot(pt.x - h.x, pt.y - h.y) <= 11) return h.id;
+    }
+    return null;
+  }, []);
+
+  const renderTextBox = useCallback((box: [number, number, number, number] | null, previewText?: string, angle = textAngle) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -327,6 +368,15 @@ export function ManualCleanOverlay({
     const [x0, y0, x1, y1] = box;
     const w = x1 - x0;
     const h = y1 - y0;
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+
+    if (typeof ctx.save === 'function') ctx.save();
+    if (angle && typeof ctx.translate === 'function' && typeof ctx.rotate === 'function') {
+      ctx.translate(cx, cy);
+      ctx.rotate((angle * Math.PI) / 180);
+      ctx.translate(-cx, -cy);
+    }
 
     ctx.fillStyle = 'rgba(168, 85, 247, 0.18)';
     ctx.fillRect(x0, y0, w, h);
@@ -335,6 +385,32 @@ export function ManualCleanOverlay({
     if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
     ctx.strokeRect(x0, y0, w, h);
     if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+
+    // Rotation stem & handle
+    if (typeof ctx.beginPath === 'function') {
+      ctx.beginPath();
+      ctx.moveTo(cx, y0);
+      ctx.lineTo(cx, y0 - 24);
+      ctx.strokeStyle = '#00ffcc';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, y0 - 24, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#00ffcc';
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    // 4 corner resize handles
+    for (const [hx, hy] of [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]) {
+      ctx.fillStyle = '#a855f7';
+      ctx.fillRect(hx - 4, hy - 4, 8, 8);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(hx - 4, hy - 4, 8, 8);
+    }
 
     if (typeof ctx.save === 'function') ctx.save();
     ctx.font = 'bold 12px sans-serif';
@@ -359,19 +435,33 @@ export function ManualCleanOverlay({
     if (typeof ctx.fillText === 'function') ctx.fillText(badgeText, badgeX + 6, badgeY + badgeH / 2);
 
     if (previewText && previewText.trim()) {
-      ctx.textAlign = 'center';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillStyle = '#1e1b4b';
-      if (typeof ctx.fillText === 'function') ctx.fillText(previewText.trim(), x0 + w / 2, y0 + h / 2);
+      const fontSize = textStyle?.fontSize ?? 24;
+      const color = textStyle?.color ?? '#141414';
+      const stroke = textStyle?.stroke ?? true;
+      const align = textStyle?.align ?? 'center';
+      const fontFamily = textStyle?.fontFamily ?? 'Vazirmatn, Tahoma, sans-serif';
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold ${fontSize}px ${fontFamily}`;
+      const textX = align === 'right' ? x0 + w - 8 : align === 'left' ? x0 + 8 : x0 + w / 2;
+      const textY = y0 + h / 2;
+      if (stroke && typeof ctx.strokeText === 'function') {
+        ctx.strokeStyle = color.toLowerCase() === '#ffffff' ? '#141414' : '#ffffff';
+        ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.14));
+        ctx.lineJoin = 'round';
+        ctx.strokeText(previewText.trim(), textX, textY);
+      }
+      ctx.fillStyle = color;
+      if (typeof ctx.fillText === 'function') ctx.fillText(previewText.trim(), textX, textY);
     }
     if (typeof ctx.restore === 'function') ctx.restore();
-  }, []);
+  }, [textStyle, textAngle]);
 
   useEffect(() => {
     if (tool === 'text' && textBox) {
-      renderTextBox(textBox, textPreview);
+      renderTextBox(textBox, textPreview, textAngle);
     }
-  }, [tool, textBox, textPreview, renderTextBox]);
+  }, [tool, textBox, textPreview, textStyle, textAngle, renderTextBox]);
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (tool !== 'patch' && tool !== 'text') return;
@@ -381,11 +471,26 @@ export function ManualCleanOverlay({
     if (!canvas) return;
 
     if (tool === 'text') {
-      if (textBox && isPointInBox(coords, textBox)) {
-        canvas.style.cursor = 'move';
-      } else {
-        canvas.style.cursor = 'crosshair';
+      if (textBox) {
+        const handle = hitTestTextHandle(coords, textBox, textAngle);
+        if (handle === 'rot') {
+          canvas.style.cursor = 'grab';
+          return;
+        }
+        if (handle === 'nw' || handle === 'se') {
+          canvas.style.cursor = 'nwse-resize';
+          return;
+        }
+        if (handle === 'ne' || handle === 'sw') {
+          canvas.style.cursor = 'nesw-resize';
+          return;
+        }
+        if (isPointInBox(coords, textBox)) {
+          canvas.style.cursor = 'move';
+          return;
+        }
       }
+      canvas.style.cursor = 'crosshair';
       return;
     }
 
@@ -405,6 +510,92 @@ export function ManualCleanOverlay({
     setIsDrawing(true);
 
     if (tool === 'text') {
+      if (textBox) {
+        const handle = hitTestTextHandle(coords, textBox, textAngle);
+        if (handle === 'rot') {
+          const cx = (textBox[0] + textBox[2]) / 2;
+          const cy = (textBox[1] + textBox[3]) / 2;
+          const origAngle = textAngle;
+          const startPointerAngle = (Math.atan2(coords.y - cy, coords.x - cx) * 180) / Math.PI;
+          let latestAngle = origAngle;
+          const onGlobalMove = (moveEvt: MouseEvent) => {
+            const cur = getCoordinates(moveEvt.clientX, moveEvt.clientY);
+            if (Math.hypot(cur.x - cx, cur.y - cy) < 8) return;
+            const curPointerAngle = (Math.atan2(cur.y - cy, cur.x - cx) * 180) / Math.PI;
+            let delta = curPointerAngle - startPointerAngle;
+            while (delta > 180) delta -= 360;
+            while (delta < -180) delta += 360;
+            let next = Math.round(origAngle + delta);
+            while (next > 180) next -= 360;
+            while (next < -180) next += 360;
+            latestAngle = next;
+            renderTextBox(textBox, textPreview, latestAngle);
+          };
+          const onGlobalUp = () => {
+            setIsDrawing(false);
+            window.removeEventListener('mousemove', onGlobalMove);
+            window.removeEventListener('mouseup', onGlobalUp);
+            setTextAngle(latestAngle);
+            if (onSelectionChange) {
+              onSelectionChange({
+                jobId,
+                pageIndex,
+                pageName,
+                tool: 'text',
+                box: textBox,
+                angle: latestAngle,
+                viewSize: [targetW, targetH],
+              });
+            }
+          };
+          window.addEventListener('mousemove', onGlobalMove);
+          window.addEventListener('mouseup', onGlobalUp);
+          return;
+        }
+
+        if (handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se') {
+          const origBox = [...textBox] as [number, number, number, number];
+          let latestBox = origBox;
+          const onGlobalMove = (moveEvt: MouseEvent) => {
+            const cur = getCoordinates(moveEvt.clientX, moveEvt.clientY);
+            let [x0, y0, x1, y1] = origBox;
+            if (handle === 'nw') { x0 = Math.min(cur.x, x1 - 24); y0 = Math.min(cur.y, y1 - 24); }
+            if (handle === 'ne') { x1 = Math.max(cur.x, x0 + 24); y0 = Math.min(cur.y, y1 - 24); }
+            if (handle === 'sw') { x0 = Math.min(cur.x, x1 - 24); y1 = Math.max(cur.y, y0 + 24); }
+            if (handle === 'se') { x1 = Math.max(cur.x, x0 + 24); y1 = Math.max(cur.y, y0 + 24); }
+            latestBox = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
+            renderTextBox(latestBox, textPreview, textAngle);
+          };
+          const onGlobalUp = () => {
+            setIsDrawing(false);
+            window.removeEventListener('mousemove', onGlobalMove);
+            window.removeEventListener('mouseup', onGlobalUp);
+            setTextBox(latestBox);
+            setHasDrawing(true);
+            const origArea = Math.max(1, (origBox[2] - origBox[0]) * (origBox[3] - origBox[1]));
+            const newArea = Math.max(1, (latestBox[2] - latestBox[0]) * (latestBox[3] - latestBox[1]));
+            const scale = Math.sqrt(newArea / origArea);
+            if (onTextBoxResize && Math.abs(scale - 1) > 0.02) {
+              onTextBoxResize(scale);
+            }
+            if (onSelectionChange) {
+              onSelectionChange({
+                jobId,
+                pageIndex,
+                pageName,
+                tool: 'text',
+                box: latestBox,
+                angle: textAngle,
+                viewSize: [targetW, targetH],
+              });
+            }
+          };
+          window.addEventListener('mousemove', onGlobalMove);
+          window.addEventListener('mouseup', onGlobalUp);
+          return;
+        }
+      }
+
       if (textBox && isPointInBox(coords, textBox)) {
         const origBox = [...textBox] as [number, number, number, number];
         const bw = origBox[2] - origBox[0];
@@ -418,7 +609,7 @@ export function ManualCleanOverlay({
           const nx0 = Math.round(Math.max(0, Math.min(targetW - bw, cur.x - offX)));
           const ny0 = Math.round(Math.max(0, Math.min(targetH - bh, cur.y - offY)));
           latestBox = [nx0, ny0, nx0 + bw, ny0 + bh];
-          renderTextBox(latestBox, textPreview);
+          renderTextBox(latestBox, textPreview, textAngle);
         };
 
         const onGlobalUp = () => {
@@ -434,6 +625,7 @@ export function ManualCleanOverlay({
               pageName,
               tool: 'text',
               box: latestBox,
+              angle: textAngle,
               viewSize: [targetW, targetH],
             });
           }
@@ -443,6 +635,7 @@ export function ManualCleanOverlay({
         window.addEventListener('mouseup', onGlobalUp);
         return;
       }
+      setTextAngle(0);
 
       setStartPoint(coords);
       let previewBox: [number, number, number, number] | null = null;

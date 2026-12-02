@@ -22,6 +22,30 @@ async function send(path: string, init: RequestInit, what: string): Promise<Resp
   return response;
 }
 
+const layoutQueue: Array<() => void> = [];
+let layoutActive = 0;
+function enqueueLayout<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const runNext = () => {
+      if (layoutActive >= 2 || layoutQueue.length === 0) return;
+      const next = layoutQueue.shift();
+      if (next) next();
+    };
+    layoutQueue.push(() => {
+      layoutActive += 1;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          window.setTimeout(() => {
+            layoutActive = Math.max(0, layoutActive - 1);
+            runNext();
+          }, 120);
+        });
+    });
+    runNext();
+  });
+}
+
 /**
  * یک صفحهٔ فصل که همان‌جا ویرایش می‌شود: هر متن روی خودِ تصویر انتخاب می‌شود و برای همان متن
  * فونت، اندازه، چرخش، جا، متن/خط‌بندی و «پاک‌سازی مجدد پشت آن» در دسترس است.
@@ -36,9 +60,11 @@ export function ChapterPage({
   tool = 'none',
   brushSize = 35,
   textPreview = '',
+  textStyle,
   clearSignal = 0,
   activeJobId = null,
   onSelectionChange,
+  onTextBoxResize,
   onCleanDone,
 }: {
   jobId: string;
@@ -50,9 +76,17 @@ export function ChapterPage({
   tool?: 'brush' | 'box' | 'patch' | 'text' | 'none';
   brushSize?: number;
   textPreview?: string;
+  textStyle?: {
+    fontSize?: number;
+    color?: string;
+    stroke?: boolean;
+    align?: 'center' | 'right' | 'left';
+    fontFamily?: string;
+  };
   clearSignal?: number;
   activeJobId?: string | null;
   onSelectionChange?: (selection: SelectionInfo | null) => void;
+  onTextBoxResize?: (scaleRatio: number) => void;
   onCleanDone?: () => void;
 }) {
   const holder = useRef<HTMLElement>(null);
@@ -62,6 +96,17 @@ export function ChapterPage({
   const [note, setNote] = useState('');
   const [renderVer, setRenderVer] = useState(version);
   const [selected, setSelected] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (selected === null) return;
+    const onOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.layout-box') || target?.closest('.layout-popover') || target?.closest('.layout-toolbar')) return;
+      setSelected(null);
+    };
+    document.addEventListener('pointerdown', onOutside);
+    return () => document.removeEventListener('pointerdown', onOutside);
+  }, [selected]);
   const [adjust, setAdjust] = useState<Record<number, Adjust>>({});
   const timer = useRef<number | null>(null);
 
@@ -76,14 +121,14 @@ export function ChapterPage({
         setSeen(true);
         observer.disconnect();
       }
-    }, {rootMargin: '600px'});
+    }, {rootMargin: '1200px'});
     observer.observe(holder.current);
     return () => observer.disconnect();
   }, [seen]);
 
   const loadDoc = useCallback(async () => {
     try {
-      const response = await send(`/api/jobs/${jobId}/layout`, {}, 'چیدمان');
+      const response = await enqueueLayout(() => send(`/api/jobs/${jobId}/layout`, {}, 'چیدمان'));
       setDoc(await response.json());
     } catch {
       setDoc(old => old ?? {jobId, width: 0, height: 0, blocks: [], fonts: [], layout: {}});
@@ -167,8 +212,8 @@ export function ChapterPage({
 
       {plain || !doc || doc.blocks.length === 0 ? (
         <div style={{position: 'relative', width: '100%', lineHeight: 0}}>
-          <img loading="lazy" alt={`صفحهٔ ${index}${plain || !doc || doc.blocks.length === 0 ? ' (بدون متن)' : ''}`}
-            src={`/api/jobs/${jobId}/display/source?width=1400&v=${version}`} />
+          <img alt={`صفحهٔ ${index}${plain || !doc || doc.blocks.length === 0 ? ' (بدون متن)' : ''}`}
+            src={plain ? `/api/jobs/${jobId}/display/source?width=1000&v=${version}` : `/api/jobs/${jobId}/display/render?width=1000&v=${version}`} />
           {tool !== 'none' && (
             <ManualCleanOverlay
               jobId={jobId}
@@ -177,6 +222,8 @@ export function ChapterPage({
               tool={tool}
               brushSize={brushSize}
               textPreview={textPreview}
+              textStyle={textStyle}
+              onTextBoxResize={onTextBoxResize}
               clearSignal={clearSignal}
               activeJobId={activeJobId}
               onSelectionChange={onSelectionChange}
@@ -215,29 +262,8 @@ export function ChapterPage({
                 style={{left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`}} />;
             }}
             toolbarExtra={block => block && selected === block.number && (
-              <div className="chapter-clean" role="group" aria-label={`پاک‌سازی پشت متن ${block.number}`}>
-                <b>پاک‌سازی پشت متن {num(block.number)}</b>
-                <span className="clean-size">
-                  <span>اندازه</span>
-                  <button type="button" className="ghost small" aria-label="کوچک‌تر"
-                    onClick={() => change(block.number, {grow: Math.max(-30, current(block.number).grow - 4)})}>−</button>
-                  <output>{num(current(block.number).grow)}</output>
-                  <button type="button" className="ghost small" aria-label="بزرگ‌تر"
-                    onClick={() => change(block.number, {grow: Math.min(80, current(block.number).grow + 4)})}>+</button>
-                </span>
-                <span className="clean-size">
-                  <span>جابه‌جایی</span>
-                  {([['↑', 0, -4, 'بالا'], ['↓', 0, 4, 'پایین'], ['←', -4, 0, 'چپ'], ['→', 4, 0, 'راست']] as const)
-                    .map(([glyph, dx, dy, name]) => (
-                      <button key={name} type="button" className="ghost small" aria-label={name}
-                        onClick={() => change(block.number, {
-                          dx: current(block.number).dx + dx, dy: current(block.number).dy + dy,
-                        })}>{glyph}</button>
-                    ))}
-                </span>
-                <button type="button" className="ocr" disabled={busy !== ''}
-                  onClick={() => void recleanBlock(block)}>پاک‌سازی مجدد پشت این متن</button>
-              </div>
+              <button type="button" className="ocr small" disabled={busy !== ''}
+                onClick={() => void recleanBlock(block)}>پاک‌سازی مجدد پشت این متن</button>
             )}
           />
           {tool !== 'none' && (
@@ -248,6 +274,8 @@ export function ChapterPage({
               tool={tool}
               brushSize={brushSize}
               textPreview={textPreview}
+              textStyle={textStyle}
+              onTextBoxResize={onTextBoxResize}
               clearSignal={clearSignal}
               activeJobId={activeJobId}
               onSelectionChange={onSelectionChange}

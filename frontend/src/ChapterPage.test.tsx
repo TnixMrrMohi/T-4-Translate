@@ -30,14 +30,11 @@ describe('صفحهٔ فصل (ویرایش در همان‌جا)', () => {
     await user.click(await screen.findByRole('button', {name: /متن 1/}));
     expect(screen.getByRole('textbox', {name: 'متن این بالن و شکست خط‌ها'})).toHaveValue('سلام دنیا');
 
-    const clean = screen.getByRole('group', {name: 'پاک‌سازی پشت متن 1'});
-    await user.click(within(clean).getByRole('button', {name: 'بزرگ‌تر'}));
-    await user.click(within(clean).getByRole('button', {name: 'راست'}));
-    await user.click(within(clean).getByRole('button', {name: 'پاک‌سازی مجدد پشت این متن'}));
+    await user.click(screen.getByRole('button', {name: 'پاک‌سازی مجدد پشت این متن'}));
 
     await waitFor(() => {
       const post = calls.find(call => call.method === 'POST' && call.url.endsWith('/clean'));
-      expect(post?.body).toEqual({areas: [1], grow: {1: 4}, shift: {1: [4, 0]}});
+      expect(post?.body).toEqual({areas: [1]});
       expect(calls.some(call => call.method === 'POST' && call.url.endsWith('/render'))).toBe(true);
     });
   });

@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {FontSelect} from './FontSelect';
 import {persianFontName} from './fontName';
 import {useFontFaces} from './fontFace';
@@ -115,6 +116,17 @@ export function TextLayoutEditor({
 }: Props) {
   const [draft, setDraft] = useState<TextOverrides>(value);
   const [selected, setSelected] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (selected === null) return;
+    const onOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.layout-box') || target?.closest('.layout-popover') || target?.closest('.layout-toolbar')) return;
+      setSelected(null);
+    };
+    document.addEventListener('pointerdown', onOutside);
+    return () => document.removeEventListener('pointerdown', onOutside);
+  }, [selected]);
   const [scale, setScale] = useState(1);
   const stageRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragMode | null>(null);
@@ -467,31 +479,23 @@ export function TextLayoutEditor({
             </button>
           </div>
         </div>
-        <div className="layout-actions">
-          <button type="button" className="ghost" disabled={disabled || selected === null} onClick={resetBlock}>
-            بازنشانی این متن
-          </button>
-          <button type="button" className="ghost"
-            disabled={disabled || Object.keys(draft).length === 0} onClick={resetAll}>
-            بازنشانی همه
-          </button>
-        </div>
       </div>
 
       {selectedBlock && (
-        <div className="layout-text-edit">
-          <label className="layout-field">
+        <div className="layout-text-edit" style={{display: 'flex', alignItems: 'flex-end', gap: '8px', flexWrap: 'wrap'}}>
+          <label className="layout-field" style={{flex: '0 1 240px', maxWidth: '240px'}}>
             <span>متن و خط‌بندی (Enter = خط جدید)</span>
             <textarea
               dir="rtl"
-              rows={Math.min(6, Math.max(2, textDraft.split('\n').length))}
+              rows={Math.min(4, Math.max(1, textDraft.split('\n').length))}
               value={textDraft}
               disabled={disabled}
               aria-label="متن این بالن و شکست خط‌ها"
               onChange={event => setTextDraft(event.target.value)}
             />
           </label>
-          <div className="layout-actions">
+          <div className="layout-actions" style={{display: 'flex', flexDirection: 'column', gap: '4px'}}>
+            {toolbarExtra?.(selectedBlock)}
             <button type="button" className="ghost" disabled={disabled || textDraft === selectedText || !textDraft.trim()}
               onClick={() => patch(selectedBlock.number, {text: textDraft}, selectedBlock, true)}>
               اعمال متن
@@ -513,7 +517,6 @@ export function TextLayoutEditor({
           </div>
         </div>
       )}
-      {toolbarExtra?.(selectedBlock)}
     </>
   );
 
@@ -639,27 +642,20 @@ export function TextLayoutEditor({
           const ratio = state.size / Math.max(1, selectedBlock.size);
           const boxHeight = Math.max(4, selectedBlock.box[3] - selectedBlock.box[1]) * ratio;
           const stageWidth = Math.max(0, width * scale);
-          const popoverWidth = Math.min(360, Math.max(240, stageWidth - 8));
-          const left = Math.max(4, Math.min(stageWidth - popoverWidth - 4, state.center[0] * scale - popoverWidth / 2));
-          const top = (state.center[1] + boxHeight / 2) * scale + 14;
-          return (
+          const popoverNode = (
             <div
               className="layout-popover"
               ref={popoverRef}
               role="dialog"
               aria-label={`ویرایش متن ${selectedBlock.number}`}
-              style={{left: `${left}px`, top: `${top}px`, width: `${popoverWidth}px`}}
               onPointerDown={event => event.stopPropagation()}
               onKeyDown={event => event.stopPropagation()}
             >
-              <div className="layout-popover-head">
-                <b>متن {selectedBlock.number}</b>
-                <span>{selectedBlock.kindLabel}</span>
-                <button type="button" className="ghost small" aria-label="بستن" onClick={() => setSelected(null)}>✕</button>
-              </div>
               {controls}
             </div>
           );
+          const slot = typeof document !== 'undefined' ? document.getElementById('stage7-text-editor-slot') : null;
+          return slot ? createPortal(popoverNode, slot) : popoverNode;
         })()}
       </div>
       </div>
