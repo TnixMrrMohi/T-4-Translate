@@ -3406,6 +3406,10 @@ class ProjectStateInput(BaseModel):
     pages: list | None = None
     outFiles: list | None = None
     translated: str | None = None
+    cleanDone: bool | None = None
+    cleanReviewed: bool | None = None
+    renderDone: bool | None = None
+    zipDone: bool | None = None
     settings: dict | None = None
     sourcePath: str | None = None
     sourceMode: str | None = None

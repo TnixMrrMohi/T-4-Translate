@@ -23,7 +23,7 @@ import {
 } from './scrollSync';
 
 const WEBP_QUALITY = 90;
-const HEADER = /^===\s*([0-9۰-۹٠-٩]+)(?:\s*\|\s*.+?)?\s*===\s*$/;
+const HEADER = /^\\*===\s*([0-9۰-۹٠-٩]+)(?:\s*\|\s*.+?)?\s*===\s*$/;
 
 export function toEnglishDigits(text: string): string {
   return text
@@ -946,13 +946,12 @@ export function BatchPanel({
   const [showAllRenderPages, setShowAllRenderPages] = useState(false);
   const [renderDone, setRenderDone] = useState(false);
   const [cleanDone, setCleanDone] = useState(false);
+  const [cleanReviewed, setCleanReviewed] = useState(false);
+  const [zipDone, setZipDone] = useState(false);
 
   useEffect(() => {
     if (batchStep === 3 && !busy && pages.some(p => p.state === 'done')) {
       setCleanDone(true);
-    }
-    if (batchStep === 4 && !busy && pages.some(p => p.state === 'done')) {
-      setRenderDone(true);
     }
   }, [batchStep, busy, pages]);
   const currentRunningJobId = useRef<string | null>(null);
@@ -1023,6 +1022,13 @@ export function BatchPanel({
     totalPages?: number;
     donePages?: number;
     enCount?: number;
+    sourceUrl?: string;
+    hasExtracted?: boolean;
+    hasTranslated?: boolean;
+    cleanDone?: boolean;
+    cleanReviewed?: boolean;
+    renderDone?: boolean;
+    zipDone?: boolean;
     faCount?: number;
     step?: number;
   }>>([]);
@@ -1037,6 +1043,8 @@ export function BatchPanel({
 
   const handleExplicitSave = async () => {
     if (!activeProjectId) return;
+    const nextReviewed = batchStep === 3 ? true : cleanReviewed;
+    if (batchStep === 3 && !cleanReviewed) setCleanReviewed(true);
     setSaveStatus('saving');
     try {
       await fetch(`/api/projects/${activeProjectId}/save-state`, {
@@ -1047,6 +1055,10 @@ export function BatchPanel({
           pages,
           translated,
           outFiles,
+          cleanDone,
+          cleanReviewed: nextReviewed,
+          renderDone,
+          zipDone,
           settings: {
             promoAction,
             filterSlanted,
@@ -1195,6 +1207,10 @@ export function BatchPanel({
         setPages(ch.pages || []);
         setTranslated(ch.translated || '');
         setOutFiles(ch.outFiles || []);
+        setCleanDone(Boolean(ch.cleanDone));
+        setCleanReviewed(Boolean(ch.cleanReviewed));
+        setRenderDone(Boolean(ch.renderDone));
+        setZipDone(Boolean(ch.zipDone));
         // انتخاب چپتر همیشه از مرحلهٔ ۴ (استخراج متن) آغاز می‌شود؛ مرحلهٔ ذخیره‌شدهٔ
         // چپتر پرش نمی‌کند تا کاربر خودش مرحله‌ها را یکی‌یکی طی کند.
         setBatchStep(1);
@@ -1260,6 +1276,10 @@ export function BatchPanel({
                 if (Array.isArray(ch.pages)) setPages(ch.pages);
                 if (typeof ch.translated === 'string') setTranslated(ch.translated);
                 if (Array.isArray(ch.outFiles)) setOutFiles(ch.outFiles);
+                setCleanDone(Boolean(ch.cleanDone));
+                setCleanReviewed(Boolean(ch.cleanReviewed));
+                setRenderDone(Boolean(ch.renderDone));
+                setZipDone(Boolean(ch.zipDone));
                 void scanFolderFiles(ch.sourcePath);
               })
               .catch(() => {});
@@ -1329,6 +1349,10 @@ export function BatchPanel({
             pages,
             translated,
             outFiles,
+            cleanDone,
+            cleanReviewed,
+            renderDone,
+            zipDone,
           }),
         });
       } catch {}
@@ -1336,7 +1360,7 @@ export function BatchPanel({
     return () => {
       if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
     };
-  }, [activeProjectId, batchStep, pages, translated, outFiles]);
+  }, [activeProjectId, batchStep, pages, translated, outFiles, cleanDone, cleanReviewed, renderDone, zipDone]);
 
   useEffect(() => {
     return () => {
@@ -2401,6 +2425,8 @@ export function BatchPanel({
       ? `${ok} صفحه پردازش شد و ${bad} صفحه ناموفق ماند؛ کنار هر صفحهٔ ناموفق دکمهٔ «تلاش دوباره» هست.`
       : '');
     if (ok > 0) {
+      if (phase === 'clean' || phase === 'full') setCleanDone(true);
+      if (phase === 'render' || phase === 'full') setRenderDone(true);
       if (phase === 'full') setBatchStep(4);
     }
   }
@@ -2457,6 +2483,7 @@ export function BatchPanel({
       const staged = await response.json() as {url?: string; exportId?: string; stale?: string[]; warnings?: string[]};
       const archiveName = folder ? `t4-chapter-${folder}.zip` : 't4-batch-webp.zip';
       downloadUrl(staged.url || `/api/batch/export/file/${staged.exportId}.zip`, archiveName);
+      setZipDone(true);
       const stateOf = (jobId: string) => pages.find(p => p.jobId === jobId)?.state;
       const skipped = outFiles.filter(file => !file.pieces.every(piece => stateOf(piece.jobId) === 'done'));
       const stale = staged.stale ?? [];
@@ -3678,11 +3705,43 @@ export function BatchPanel({
                           fontSize: '0.84rem',
                         }}
                       >
-                        <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
+                        <div style={{display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0}}>
                           <span style={{color: '#38bdf8', fontWeight: 600}}>
                             {chapterLabel(ch)}
                           </span>
                         </div>
+                        {ch.sourceUrl && (
+                          <div style={{display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1, marginInline: '12px', justifyContent: 'center'}}>
+                            <span
+                              dir="ltr"
+                              title={ch.sourceUrl}
+                              style={{
+                                fontSize: '0.75rem',
+                                color: '#94a3b8',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                maxWidth: '340px',
+                              }}
+                            >
+                              {ch.sourceUrl}
+                            </span>
+                            <button
+                              type="button"
+                              className="batch-btn-compact ghost"
+                              style={{fontSize: '0.7rem', padding: '1px 7px', height: '22px', flexShrink: 0}}
+                              onClick={e => {
+                                e.stopPropagation();
+                                void copyToClipboard(ch.sourceUrl!).then(ok => {
+                                  if (ok) showToast('لینک چپتر کپی شد ✓');
+                                });
+                              }}
+                              title="کپی لینک دانلود چپتر"
+                            >
+                              کپی لینک
+                            </button>
+                          </div>
+                        )}
                         <div style={{display: 'inline-flex', alignItems: 'center', gap: '6px'}}>
                           {isFullyDone ? (
                             <span style={{
@@ -3798,8 +3857,19 @@ export function BatchPanel({
                   const isActive = ch.id === activeChapterId;
                   const totalImgs = ch.totalPages || ch.enCount || 0;
                   const doneImgs = ch.donePages || ch.faCount || 0;
-                  const isFullyDone = totalImgs > 0 && doneImgs >= totalImgs;
-                  const isInProgress = (ch.step && ch.step > 1) || (doneImgs > 0 && doneImgs < totalImgs);
+                  const s4 = Boolean(ch.hasExtracted || (totalImgs > 0 && (ch.step ?? 1) >= 2));
+                  const s5 = Boolean(ch.hasTranslated || (ch.step ?? 1) >= 3);
+                  const s6 = Boolean(ch.cleanDone || (totalImgs > 0 && doneImgs >= totalImgs && (ch.step ?? 1) >= 3));
+                  const s6m = Boolean(ch.cleanReviewed);
+                  const s7 = Boolean(ch.zipDone);
+                  const stages: Array<{label: string; title: string; done: boolean}> = [
+                    {label: '۴', title: 'مرحله ۴: استخراج متن', done: s4},
+                    {label: '۵', title: 'مرحله ۵: ترجمهٔ فارسی', done: s5},
+                    {label: '۶', title: 'مرحله ۶: پاک‌سازی', done: s6},
+                    {label: '۶✎', title: 'پاک‌سازی دستی', done: s6m},
+                    {label: '۷', title: 'مرحله ۷: خروجی ZIP گرفته شده', done: s7},
+                  ];
+                  const nextIdx = stages.findIndex(st => !st.done);
 
                   return (
                     <div
@@ -3807,57 +3877,47 @@ export function BatchPanel({
                       className={`batch-chapter-card-btn ${isActive ? 'is-active' : ''}`}
                       onClick={() => void enterStep4(ch.id)}
                     >
-                      <div style={{display: 'flex', flexDirection: 'column', gap: '4px'}}>
-                        <div style={{fontWeight: 700, color: isActive ? '#00ffcc' : '#f1f5f9'}}>
-                          {chapterLabel(ch)}
-                        </div>
-                        <div>
-                          {isFullyDone ? (
-                            <span style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '3px',
-                              padding: '1px 6px',
-                              borderRadius: '4px',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              background: 'rgba(16, 185, 129, 0.15)',
-                              color: '#34d399',
-                              border: '1px solid rgba(16, 185, 129, 0.3)',
-                            }}>
-                              FA ✓
-                            </span>
-                          ) : isInProgress ? (
-                            <span style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '3px',
-                              padding: '1px 6px',
-                              borderRadius: '4px',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              background: 'rgba(245, 158, 11, 0.15)',
-                              color: '#fbbf24',
-                              border: '1px solid rgba(245, 158, 11, 0.3)',
-                            }}>
-                              FA ●
-                            </span>
-                          ) : (
-                            <span style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '3px',
-                              padding: '1px 6px',
-                              borderRadius: '4px',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              background: 'rgba(239, 68, 68, 0.15)',
-                              color: '#f87171',
-                              border: '1px solid rgba(239, 68, 68, 0.3)',
-                            }}>
-                              FA ✗
-                            </span>
+                      <div style={{display: 'flex', flexDirection: 'column', gap: '6px', width: '100%'}}>
+                        <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px'}}>
+                          <span style={{fontWeight: 700, color: isActive ? '#00ffcc' : '#f1f5f9'}}>
+                            {chapterLabel(ch)}
+                          </span>
+                          {totalImgs > 0 && (
+                            <span style={{fontSize: '0.72rem', color: '#94a3b8'}}>{totalImgs} تصویر</span>
                           )}
+                        </div>
+                        <div style={{display: 'flex', flexWrap: 'wrap', gap: '4px'}}>
+                          {stages.map((st, idx) => {
+                            const isNext = idx === nextIdx;
+                            return (
+                              <span
+                                key={st.label}
+                                title={st.title}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '2px',
+                                  padding: '1px 6px',
+                                  borderRadius: '4px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: 700,
+                                  background: st.done
+                                    ? 'rgba(16, 185, 129, 0.15)'
+                                    : isNext
+                                    ? 'rgba(245, 158, 11, 0.14)'
+                                    : 'rgba(255, 255, 255, 0.03)',
+                                  color: st.done ? '#34d399' : isNext ? '#fbbf24' : '#64748b',
+                                  border: st.done
+                                    ? '1px solid rgba(16, 185, 129, 0.35)'
+                                    : isNext
+                                    ? '1px solid rgba(245, 158, 11, 0.35)'
+                                    : '1px solid rgba(255, 255, 255, 0.08)',
+                                }}
+                              >
+                                {st.done ? `✓ ${st.label}` : st.label}
+                              </span>
+                            );
+                          })}
                         </div>
                       </div>
                       <div style={{display: 'flex', alignItems: 'center', gap: '6px'}}>
@@ -4361,15 +4421,25 @@ export function BatchPanel({
               <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginBottom: '12px'}}>
                 <h2 className="wizard-title" style={{margin: 0}}>مرحله ۶: پاک‌سازی</h2>
                 {!busy && (
-                  <button
-                    type="button"
-                    className="batch-btn-compact ocr"
-                    disabled={needsTranslation && !translated.trim()}
-                    onClick={() => void run(undefined, 'clean')}
-                    title="اجرای مجدد پاک‌سازی برای همهٔ صفحات"
-                  >
-                    آغاز پردازش مجدد
-                  </button>
+                  <div style={{display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
+                    <button
+                      type="button"
+                      className={`batch-btn-compact ${cleanReviewed ? 'ocr' : 'ghost'}`}
+                      onClick={() => setCleanReviewed(v => !v)}
+                      title="ثبت وضعیت پاک‌سازی دستی برای نمایش در کارت مرحلهٔ ۳"
+                    >
+                      {cleanReviewed ? '✓ پاک‌سازی دستی انجام شد' : 'تأیید پاک‌سازی دستی'}
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ocr"
+                      disabled={needsTranslation && !translated.trim()}
+                      onClick={() => void run(undefined, 'clean')}
+                      title="اجرای مجدد پاک‌سازی برای همهٔ صفحات"
+                    >
+                      آغاز پردازش مجدد
+                    </button>
+                  </div>
                 )}
               </div>
 

@@ -416,6 +416,13 @@ class MangaCrawler:
             ch_title = chapter_title(ch_num)
             ch_folder = self.en_dir / ch_title
             ch_folder.mkdir(parents=True, exist_ok=True)
+            if chapter.get("url"):
+                try:
+                    (ch_folder / ".source_url.txt").write_text(
+                        str(chapter["url"]).strip(), encoding="utf-8"
+                    )
+                except OSError:
+                    pass
 
             # Ensure matching fa folder exists too
             (self.fa_dir / ch_title).mkdir(parents=True, exist_ok=True)

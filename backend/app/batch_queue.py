@@ -13,8 +13,8 @@ from app.projects import ProjectManager
 
 log = logging.getLogger(__name__)
 
-_PERSIAN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
-_HEADER_RE = re.compile(r"^===\s*([0-9۰-۹]+)\s*\|.*===$")
+_PERSIAN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_HEADER_RE = re.compile(r"^\\*===\s*([0-9۰-۹٠-٩]+)(?:\s*\|\s*.*?)?\s*===\s*$")
 
 
 def _to_en_digits(text: str) -> str:
@@ -398,7 +398,10 @@ class BatchQueueManager:
             raise ValueError("متن ترجمهٔ فارسی برای این چپتر ذخیره نشده است.")
 
         split_map = split_batch_text(translated)
-        promo = str(chapter.get("promoAction") or "keep")
+        settings = chapter.get("settings") or {}
+        promo = str(chapter.get("promoAction") or settings.get("promoAction") or "replace")
+        if promo not in ("replace", "remove"):
+            promo = "replace"
         state.page_total = len(pages)
 
         for idx, page in enumerate(pages):
@@ -409,13 +412,29 @@ class BatchQueueManager:
                 p_num = int(page.get("page", idx + 1))
                 p_text = split_map.get(p_num, "")
                 if p_text:
-                    await handlers.save_translations(
-                        page["jobId"],
-                        str(page.get("revision") or ""),
-                        p_text,
-                        promo,
-                    )
-                await handlers.run_clean(page["jobId"])
+                    rev = str(page.get("revision") or "")
+                    try:
+                        await handlers.save_translations(
+                            page["jobId"],
+                            rev,
+                            p_text,
+                            promo,
+                        )
+                    except Exception as exc:
+                        if getattr(exc, "status_code", None) == 409 or "409" in str(exc):
+                            src = await handlers.translation_source(page["jobId"])
+                            rev = str(src.get("revision") or "")
+                            page["revision"] = rev
+                            use_promo = str(src.get("promo") or promo)
+                            await handlers.save_translations(
+                                page["jobId"],
+                                rev,
+                                p_text,
+                                use_promo,
+                            )
+                        else:
+                            raise
+                    await handlers.run_clean(page["jobId"])
             page["state"] = "done"
             state.page_done = idx + 1
 

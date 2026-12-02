@@ -253,6 +253,14 @@ class ProjectManager:
                 # Extract chapter number if present (decimals like "Chapter 0.5" included)
                 extracted_num = parse_chapter_number(ch_folder.name, len(updated_chapters) + 1)
 
+                source_url = ""
+                src_url_file = ch_folder / ".source_url.txt"
+                if src_url_file.is_file():
+                    try:
+                        source_url = src_url_file.read_text(encoding="utf-8").strip()
+                    except OSError:
+                        pass
+
                 if not ch_item:
                     ch_id = f"chap_{uuid.uuid4().hex[:8]}"
                     ch_summary = {
@@ -268,6 +276,7 @@ class ProjectManager:
                         "faCount": fa_count,
                         "sourceMode": "folder",
                         "sourcePath": str(resolved_en),
+                        **({"sourceUrl": source_url} if source_url else {}),
                     }
                     # Create chapter json file
                     ch_data = {
@@ -280,6 +289,7 @@ class ProjectManager:
                         "step": 1,
                         "sourceMode": "folder",
                         "sourcePath": str(resolved_en),
+                        **({"sourceUrl": source_url} if source_url else {}),
                         "pages": [],
                         "outFiles": [],
                         "translated": "",
@@ -304,6 +314,8 @@ class ProjectManager:
                     ch_item["sourcePath"] = str(resolved_en)
                     ch_item["sourceMode"] = "folder"
                     ch_item["chapterNumber"] = extracted_num
+                    if source_url:
+                        ch_item["sourceUrl"] = source_url
                     ch_path = self._get_chapter_path(project_id, ch_item["id"])
                     if ch_path.exists():
                         try:
@@ -312,6 +324,15 @@ class ProjectManager:
                             raw_ch["sourcePath"] = str(resolved_en)
                             raw_ch["sourceMode"] = "folder"
                             raw_ch["chapterNumber"] = extracted_num
+                            ch_pages = raw_ch.get("pages") or []
+                            ch_step = int(raw_ch.get("step") or 1)
+                            all_done = bool(ch_pages) and all(p.get("state") == "done" for p in ch_pages)
+                            ch_item["hasExtracted"] = len(ch_pages) > 0
+                            ch_item["hasTranslated"] = bool(str(raw_ch.get("translated") or "").strip())
+                            ch_item["cleanDone"] = bool(raw_ch.get("cleanDone")) or (ch_step >= 3 and all_done)
+                            ch_item["cleanReviewed"] = bool(raw_ch.get("cleanReviewed"))
+                            ch_item["renderDone"] = bool(raw_ch.get("renderDone")) or (ch_step >= 4 and all_done)
+                            ch_item["zipDone"] = bool(raw_ch.get("zipDone"))
                             self._atomic_write_json(ch_path, raw_ch)
                         except Exception:
                             pass
@@ -741,7 +762,7 @@ class ProjectManager:
 
         allowed_keys = {
             "name", "step", "pages", "outFiles", "combined", "translated",
-            "cleanDone", "renderDone", "settings", "sourcePath", "sourceMode", "chapterNumber",
+            "cleanDone", "cleanReviewed", "renderDone", "zipDone", "settings", "sourcePath", "sourceMode", "chapterNumber",
         }
         for k, v in state_update.items():
             if k in allowed_keys and v is not None:
@@ -771,7 +792,9 @@ class ProjectManager:
                             ch["hasExtracted"] = len(pages) > 0
                             ch["hasTranslated"] = bool(str(ch_data.get("translated") or "").strip())
                             ch["cleanDone"] = bool(ch_data.get("cleanDone"))
+                            ch["cleanReviewed"] = bool(ch_data.get("cleanReviewed"))
                             ch["renderDone"] = bool(ch_data.get("renderDone"))
+                            ch["zipDone"] = bool(ch_data.get("zipDone"))
                             ch["updatedAt"] = now_iso
                             if ch_data.get("sourcePath"):
                                 ch["sourcePath"] = ch_data["sourcePath"]
