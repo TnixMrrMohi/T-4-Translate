@@ -75,9 +75,9 @@
 /* --- جادوگر مرحله‌به‌مرحله --- */
 .app-header{position:relative;padding:14px 20px;border-bottom:1px solid #ffffff20;display:flex;justify-content:center;align-items:center;gap:10px}
 .app-header .brand{font-size:18px;letter-spacing:.1em;color:#fff;font-weight:800}
-.app-header .status-wrap{position:absolute;right:20px;display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:right;line-height:1.2}
-.app-header .status{position:static;right:auto;font-size:13px;color:#eef9f4}
-.app-header .header-context{display:flex;flex-direction:column;align-items:flex-start;gap:0;line-height:1.15;max-width:130px}
+.app-header .status-wrap{position:absolute;right:20px;display:flex;flex-direction:row;align-items:center;gap:10px;text-align:right;line-height:1.2}
+.app-header .status{position:static;right:auto;font-size:13px;color:#eef9f4;white-space:nowrap}
+.app-header .header-context{display:flex;flex-direction:column;align-items:flex-start;gap:1px;line-height:1.15;max-width:130px;border-right:1px solid #ffffff22;padding-right:10px}
 .app-header .header-context-project{font-size:9.5px;color:#8ad6c6;opacity:.92;white-space:nowrap}
 .app-header .header-context-chapter{font-size:9px;color:#a7b8c4;opacity:.85;white-space:nowrap}
 .app-header .reset{position:absolute;left:20px;padding:6px 14px;font-size:12px;background:#1b2a2a;color:#9bf3cc;border:1px solid #00ffcc55;border-radius:8px;transition:all .15s ease}
