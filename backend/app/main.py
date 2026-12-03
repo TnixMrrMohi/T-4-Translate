@@ -3836,10 +3836,107 @@ async def start_project_batch_queue(project_id: str, data: BatchQueueInput) -> d
         raise HTTPException(400, str(exc)) from None
 
 
+class BatchQueueExportInput(BaseModel):
+    chapterIds: list[str]
+    quality: int = 90
+
+
 @app.post("/api/projects/{project_id}/batch-queue/cancel")
 def cancel_project_batch_queue(project_id: str) -> dict:
     from app.batch_queue import queue_manager
     return queue_manager.cancel(project_id)
+
+
+@app.post("/api/projects/{project_id}/batch-queue/export-zip")
+async def export_project_batch_queue_zip(project_id: str, data: BatchQueueExportInput) -> dict:
+    from app.batch_queue import is_plain_page
+
+    pm = ProjectManager()
+    proj = pm.get_project(project_id)
+    if proj is None:
+        raise HTTPException(404, "پروژه یافت نشد.")
+
+    root = exports_dir()
+    archives: list[dict] = []
+    exported_ids: list[str] = []
+
+    for cid in data.chapterIds:
+        ch = pm.get_chapter(project_id, cid)
+        if not ch:
+            continue
+        pages = ch.get("pages") or []
+        out_files = ch.get("outFiles") or []
+        plain_ids = {p["jobId"] for p in pages if is_plain_page(p)}
+        folder = str(ch.get("chapterNumber") or 1)
+
+        export_list = []
+        if out_files:
+            for f in out_files:
+                pieces = f.get("pieces") or []
+                if not pieces:
+                    continue
+                if len(pieces) == 1 and pieces[0].get("top", 0) == 0:
+                    jid = pieces[0]["jobId"]
+                    export_list.append(
+                        BatchExportItem(jobId=jid, name=f["name"], source=(jid in plain_ids))
+                    )
+                else:
+                    export_list.append(
+                        BatchExportItem(
+                            jobId=pieces[0]["jobId"],
+                            name=f["name"],
+                            pieces=[
+                                {
+                                    "jobId": pc["jobId"],
+                                    **({"top": int(pc["top"]), "bottom": int(pc["bottom"])}
+                                       if pc.get("bottom") is not None
+                                       else {}),
+                                    **({"source": True} if pc["jobId"] in plain_ids else {}),
+                                }
+                                for pc in pieces
+                            ],
+                        )
+                    )
+        elif pages:
+            for p in pages:
+                jid = p["jobId"]
+                export_list.append(
+                    BatchExportItem(jobId=jid, name=p["name"], source=(jid in plain_ids))
+                )
+
+        if not export_list:
+            continue
+
+        sub_body = BatchExportInput(items=export_list, quality=data.quality, folder=folder)
+        sub_items = _export_items(sub_body)
+        sub_archive, _ = await _build_batch_zip(sub_items, data.quality, folder)
+        sub_id = uuid.uuid4().hex
+        target = root / f"{sub_id}.zip"
+        try:
+            os.replace(sub_archive, target)
+        except OSError:
+            sub_archive.unlink(missing_ok=True)
+            raise HTTPException(500, "ذخیرهٔ فایل خروجی ناموفق بود.") from None
+
+        archives.append({
+            "chapterId": cid,
+            "url": f"/api/batch/export/file/{sub_id}.zip",
+            "filename": f"t4-chapter-{folder}.zip",
+        })
+        exported_ids.append(cid)
+
+    if not exported_ids:
+        raise HTTPException(400, "هیچ چپتری برای ساخت ZIP آماده نبود.")
+
+    # ثبت همزمان zipDone پس از آماده شدن همهٔ فایل‌ها تا لیست هنگام ساخت کم نشود.
+    for cid in exported_ids:
+        pm.save_chapter_state(project_id, cid, {"zipDone": True})
+
+    _prune_exports(root)
+    return {
+        "archives": archives,
+        "exportedIds": exported_ids,
+    }
 
 
 # Only enabled by the packaged desktop launcher; development uses Vite separately.

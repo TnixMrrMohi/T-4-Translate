@@ -131,6 +131,7 @@ def eligible_chapters(
     extract_list: List[Dict[str, Any]] = []
     clean_list: List[Dict[str, Any]] = []
     render_list: List[Dict[str, Any]] = []
+    export_list: List[Dict[str, Any]] = []
 
     for summary in summaries:
         cid = summary.get("id")
@@ -142,8 +143,9 @@ def eligible_chapters(
         has_translated = bool(str(ch.get("translated") or "").strip())
         step = int(ch.get("step") or 1)
         all_pages_done = has_extracted and all(p.get("state") == "done" for p in pages)
-        clean_done = bool(ch.get("cleanDone")) or (step >= 3 and all_pages_done)
-        render_done = bool(ch.get("renderDone")) or (step >= 4 and all_pages_done)
+        clean_done = bool(ch["cleanDone"]) if ch.get("cleanDone") is not None else (step >= 3 and all_pages_done)
+        render_done = bool(ch["renderDone"]) if ch.get("renderDone") is not None else (step >= 4 and all_pages_done)
+        zip_done = bool(ch.get("zipDone"))
 
         item = {
             "id": cid,
@@ -157,11 +159,14 @@ def eligible_chapters(
             clean_list.append(item)
         if has_extracted and clean_done and not render_done:
             render_list.append(item)
+        if has_extracted and render_done and not zip_done:
+            export_list.append(item)
 
     return {
         "extract": extract_list,
         "clean": clean_list,
         "render": render_list,
+        "export": export_list,
     }
 
 
@@ -466,7 +471,14 @@ class BatchQueueManager:
                 return
             state.detail = f"{state.current_chapter_name} — درج ترجمه {idx + 1} از {len(pages)}"
             if not is_plain_page(page):
-                await handlers.run_render(page["jobId"])
+                try:
+                    await handlers.run_render(page["jobId"])
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) == 409 or "409" in str(exc):
+                        await handlers.run_clean(page["jobId"])
+                        await handlers.run_render(page["jobId"])
+                    else:
+                        raise
             page["state"] = "done"
             state.page_done = idx + 1
 

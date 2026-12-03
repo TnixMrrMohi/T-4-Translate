@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Overlay} from './Overlay';
 import {BatchProgressBar} from './BatchPanel';
 
-export type QueueStage = 'extract' | 'clean' | 'render';
+export type QueueStage = 'extract' | 'clean' | 'render' | 'export';
 
 export type EligibleChapter = {
   id: string;
@@ -30,6 +30,7 @@ export type BatchQueueStatus = {
     extract: EligibleChapter[];
     clean: EligibleChapter[];
     render: EligibleChapter[];
+    export?: EligibleChapter[];
   };
 };
 
@@ -57,6 +58,11 @@ const STAGE_TABS: Array<{id: QueueStage; label: string; emptyHint: string}> = [
     label: 'مرحلهٔ ۷: درج ترجمه',
     emptyHint: 'چپتری که پاک‌سازی شده و هنوز درج ترجمه نشده باشد وجود ندارد.',
   },
+  {
+    id: 'export',
+    label: 'خروجی ZIP',
+    emptyHint: 'چپتر آمادهٔ دانلودِ ZIP که هنوز خروجی گرفته نشده باشد وجود ندارد.',
+  },
 ];
 
 export function MultiChapterQueueModal({
@@ -66,6 +72,8 @@ export function MultiChapterQueueModal({
   const [status, setStatus] = useState<BatchQueueStatus | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [exportingZip, setExportingZip] = useState(false);
+  const [exportDoneMsg, setExportDoneMsg] = useState('');
   const [error, setError] = useState('');
   const prevDoneRef = useRef(0);
   const wasRunningRef = useRef(false);
@@ -96,12 +104,12 @@ export function MultiChapterQueueModal({
   }, [projectId, open, fetchStatus]);
 
   useEffect(() => {
-    if (!open && !status?.running) return;
+    if ((!open && !status?.running) || exportingZip) return;
     const id = window.setInterval(() => {
       void fetchStatus();
     }, 1200);
     return () => window.clearInterval(id);
-  }, [open, status?.running, fetchStatus]);
+  }, [open, status?.running, exportingZip, fetchStatus]);
 
   const eligibleList = status?.eligible?.[stage] ?? [];
 
@@ -160,6 +168,46 @@ export function MultiChapterQueueModal({
       }
     } catch {
       // ignore
+    }
+  };
+
+  const exportGroupZip = async (chapterIds?: string[]) => {
+    const ids = chapterIds ?? status?.completedIds ?? [];
+    if (!ids.length || exportingZip) return;
+    setError('');
+    setExportDoneMsg('');
+    setExportingZip(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/batch-queue/export-zip`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({chapterIds: ids, quality: 90}),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.detail || 'ساخت فایل ZIP گروهی ناموفق بود.');
+      }
+      const data = await res.json() as {archives?: Array<{url: string; filename: string}>};
+      const archives = data.archives ?? [];
+      for (let i = 0; i < archives.length; i += 1) {
+        const item = archives[i];
+        const a = document.createElement('a');
+        a.href = item.url;
+        a.download = item.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (i < archives.length - 1) {
+          await new Promise(resolve => window.setTimeout(resolve, 1000));
+        }
+      }
+      await fetchStatus();
+      onChaptersUpdated();
+      setExportDoneMsg(`همهٔ ${archives.length} فایل ZIP با موفقیت آماده و دانلود شدند ✓`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ساخت ZIP گروهی');
+    } finally {
+      setExportingZip(false);
     }
   };
 
@@ -267,6 +315,21 @@ export function MultiChapterQueueModal({
                 </div>
               )}
 
+              {exportDoneMsg && (
+                <div
+                  style={{
+                    fontSize: '12px',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    background: 'rgba(16, 185, 129, 0.12)',
+                    border: '1px solid rgba(16, 185, 129, 0.35)',
+                    color: '#34d399',
+                  }}
+                >
+                  {exportDoneMsg}
+                </div>
+              )}
+
               {error && (
                 <div style={{fontSize: '12px', color: '#f87171'}}>{error}</div>
               )}
@@ -344,10 +407,18 @@ export function MultiChapterQueueModal({
                 <button
                   type="button"
                   className="ocr"
-                  disabled={selectedIds.length === 0 || loading}
-                  onClick={() => void startQueue()}
+                  disabled={selectedIds.length === 0 || loading || exportingZip}
+                  onClick={() => {
+                    if (stage === 'export') {
+                      void exportGroupZip(selectedIds);
+                    } else {
+                      void startQueue();
+                    }
+                  }}
                 >
-                  {loading ? 'در حال شروع…' : `شروع عملیات گروهی (${selectedIds.length})`}
+                  {stage === 'export'
+                    ? (exportingZip ? 'در حال ساخت ZIP…' : `دانلود یک‌جای ZIP (${selectedIds.length} چپتر)`)
+                    : (loading ? 'در حال شروع…' : `شروع عملیات گروهی (${selectedIds.length})`)}
                 </button>
               </div>
             </>
