@@ -1144,7 +1144,16 @@ export function BatchPanel({
     if (activeProjectId === '') {
       setPrepStep(1);
     }
+    setChapterDeleteMode(false);
+    setSelectedDeleteChapterIds(new Set());
   }, [activeProjectId]);
+
+  useEffect(() => {
+    if (prepStep !== 3) {
+      setChapterDeleteMode(false);
+      setSelectedDeleteChapterIds(new Set());
+    }
+  }, [prepStep]);
 
   useEffect(() => {
     if (!onActiveContextChange) return;
@@ -1158,24 +1167,38 @@ export function BatchPanel({
     });
   }, [activeProjectId, prepStep, activeProjectMeta?.name, activeChapter, onActiveContextChange]);
 
-  const handleDeleteChapter = async (ch: {id: string; name?: string; chapterNumber?: number}) => {
-    if (!activeProjectId) return;
-    const label = chapterLabel(ch);
-    if (!confirm(`آیا از حذف کامل «${label}» با همهٔ تصاویر و فایل‌هایش مطمئن هستید؟`)) return;
+  const handleDeleteSelectedChapters = async () => {
+    if (!activeProjectId || selectedDeleteChapterIds.size === 0) return;
+    const targets = chapters.filter(ch => selectedDeleteChapterIds.has(ch.id));
+    if (targets.length === 0) return;
+    const summary = targets.length === 1
+      ? `«${chapterLabel(targets[0])}»`
+      : `${targets.length} چپتر انتخاب‌شده`;
+    if (!confirm(`آیا از حذف کامل ${summary} با همهٔ تصاویر و فایل‌هایش مطمئن هستید؟`)) return;
+    setDeletingChapters(true);
+    let deleted = 0;
     try {
-      const res = await fetch(`/api/projects/${activeProjectId}/chapters/${ch.id}`, {method: 'DELETE'});
-      if (!res.ok) throw new Error('حذف چپتر انجام نشد');
-      if (activeChapterId === ch.id) setActiveChapterId('');
+      for (const ch of targets) {
+        const res = await fetch(`/api/projects/${activeProjectId}/chapters/${ch.id}`, {method: 'DELETE'});
+        if (res.ok) {
+          deleted += 1;
+          if (activeChapterId === ch.id) setActiveChapterId('');
+        }
+      }
+      if (deleted === 0) throw new Error('حذف چپترها انجام نشد');
       const syncRes = await fetch(`/api/projects/${activeProjectId}/sync`, {method: 'POST'});
       if (syncRes.ok) {
         const data = await syncRes.json();
         if (data.chapters) setChapters(data.chapters);
       }
-      // لیست مرحلهٔ ۲ و تعداد چپترهای کارت مرحلهٔ ۱ هم تازه شوند.
       await fetchProjectList();
-      showToast(`${label} حذف شد ✓`);
+      setChapterDeleteMode(false);
+      setSelectedDeleteChapterIds(new Set());
+      showToast(deleted === 1 ? `${chapterLabel(targets[0])} حذف شد ✓` : `${deleted} چپتر حذف شد ✓`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'حذف چپتر انجام نشد');
+      showToast(err instanceof Error ? err.message : 'حذف چپترها انجام نشد');
+    } finally {
+      setDeletingChapters(false);
     }
   };
 
@@ -1254,6 +1277,10 @@ export function BatchPanel({
   const [showAllCleanPages, setShowAllCleanPages] = useState(false);
   const [showAllCleanList, setShowAllCleanList] = useState(false);
   const [showAllStage2Chapters, setShowAllStage2Chapters] = useState(false);
+  const [showAllStage3Chapters, setShowAllStage3Chapters] = useState(false);
+  const [chapterDeleteMode, setChapterDeleteMode] = useState(false);
+  const [selectedDeleteChapterIds, setSelectedDeleteChapterIds] = useState<Set<string>>(() => new Set());
+  const [deletingChapters, setDeletingChapters] = useState(false);
   const [syncScroll, setSyncScroll] = useState(true);
   const imageScrollRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -3867,34 +3894,98 @@ export function BatchPanel({
           </div>
         )}
 
-        {prepStep === 3 && (
+        {prepStep === 3 && (() => {
+          const incompleteChapters = chapters.filter(ch => !ch.zipDone);
+          const visibleChapters = showAllStage3Chapters ? chapters : incompleteChapters;
+          return (
           <div className="batch-wizard-step-container">
             <div className="batch-wizard-header">
               <h3>📖 مرحله ۳: انتخاب چپتر برای کار ترجمه ({activeProjectMeta?.name || 'پروژه'})</h3>
-              <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
-                <button
-                  type="button"
-                  className="batch-btn-compact ocr"
-                  disabled={!activeProjectId || chapters.length === 0}
-                  onClick={() => setQueueModalOpen(true)}
-                >
-                  {queueRunning ? 'صف گروهی در حال اجرا…' : 'عملیات گروهی'}
-                </button>
-                <button
-                  type="button"
-                  className="batch-btn-compact ghost"
-                  onClick={async () => {
-                    if (!activeProjectId) return;
-                    const res = await fetch(`/api/projects/${activeProjectId}/sync`, {method: 'POST'});
-                    if (res.ok) {
-                      const data = await res.json();
-                      if (data.chapters) setChapters(data.chapters);
-                      showToast('سینک پوشه‌ها انجام شد ✓');
-                    }
-                  }}
-                >
-                  🔄 سینک پوشه‌ها
-                </button>
+              <div style={{display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
+                {chapters.length > 0 && (
+                  <div className="mode-segmented" role="group" aria-label="فیلتر نمایش چپترها">
+                    <button
+                      type="button"
+                      className={`mode-seg-btn${!showAllStage3Chapters ? ' is-active' : ''}`}
+                      aria-pressed={!showAllStage3Chapters}
+                      onClick={() => setShowAllStage3Chapters(false)}
+                    >
+                      نیمه‌کاره‌ها ({incompleteChapters.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-seg-btn${showAllStage3Chapters ? ' is-active' : ''}`}
+                      aria-pressed={showAllStage3Chapters}
+                      onClick={() => setShowAllStage3Chapters(true)}
+                    >
+                      نمایش همه ({chapters.length})
+                    </button>
+                  </div>
+                )}
+                {!chapterDeleteMode ? (
+                  <>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ocr"
+                      disabled={!activeProjectId || chapters.length === 0}
+                      onClick={() => setQueueModalOpen(true)}
+                    >
+                      {queueRunning ? 'صف گروهی در حال اجرا…' : 'عملیات گروهی'}
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
+                      onClick={async () => {
+                        if (!activeProjectId) return;
+                        const res = await fetch(`/api/projects/${activeProjectId}/sync`, {method: 'POST'});
+                        if (res.ok) {
+                          const data = await res.json();
+                          if (data.chapters) setChapters(data.chapters);
+                          showToast('سینک پوشه‌ها انجام شد ✓');
+                        }
+                      }}
+                    >
+                      🔄 سینک پوشه‌ها
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
+                      disabled={!activeProjectId || visibleChapters.length === 0}
+                      style={{color: '#f87171', borderColor: 'rgba(248, 113, 113, 0.35)'}}
+                      onClick={() => {
+                        setChapterDeleteMode(true);
+                        setSelectedDeleteChapterIds(new Set());
+                      }}
+                    >
+                      🗑️ پاک کردن
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="batch-btn-compact"
+                      disabled={deletingChapters || selectedDeleteChapterIds.size === 0}
+                      style={{background: '#ef4444', color: '#fff'}}
+                      onClick={() => void handleDeleteSelectedChapters()}
+                    >
+                      {deletingChapters
+                        ? 'در حال حذف…'
+                        : `پاک کردن (${selectedDeleteChapterIds.size})`}
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
+                      disabled={deletingChapters}
+                      onClick={() => {
+                        setChapterDeleteMode(false);
+                        setSelectedDeleteChapterIds(new Set());
+                      }}
+                    >
+                      انصراف
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -3902,10 +3993,22 @@ export function BatchPanel({
               <div style={{color: '#f87171', padding: '12px 0'}}>
                 هنوز هیچ چپتری در این پروژه یافت نشد. لطفاً در مرحلهٔ ۲ چپترها را دانلود یا داخل پوشه کپی کنید.
               </div>
+            ) : visibleChapters.length === 0 ? (
+              <div style={{display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '10px', padding: '14px 0', color: '#34d399'}}>
+                <span>همهٔ {chapters.length} چپتر این پروژه در مرحلهٔ ۷ تکمیل شده‌اند ✓</span>
+                <button
+                  type="button"
+                  className="batch-btn-compact ghost"
+                  onClick={() => setShowAllStage3Chapters(true)}
+                >
+                  نمایش همهٔ چپترها ({chapters.length})
+                </button>
+              </div>
             ) : (
               <div className="batch-chapter-grid-selection">
-                {chapters.map(ch => {
+                {visibleChapters.map(ch => {
                   const isActive = ch.id === activeChapterId;
+                  const isSelectedForDelete = chapterDeleteMode && selectedDeleteChapterIds.has(ch.id);
                   const totalImgs = ch.totalPages || ch.enCount || 0;
                   const doneImgs = ch.donePages || ch.faCount || 0;
                   const s4 = Boolean(ch.hasExtracted || (totalImgs > 0 && (ch.step ?? 1) >= 2));
@@ -3925,12 +4028,37 @@ export function BatchPanel({
                   return (
                     <div
                       key={ch.id}
-                      className={`batch-chapter-card-btn ${isActive ? 'is-active' : ''}`}
-                      onClick={() => void enterStep4(ch.id)}
+                      className={`batch-chapter-card-btn ${isActive && !chapterDeleteMode ? 'is-active' : ''}`}
+                      style={
+                        isSelectedForDelete
+                          ? {borderColor: '#f87171', background: 'rgba(239, 68, 68, 0.14)'}
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (chapterDeleteMode) {
+                          setSelectedDeleteChapterIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(ch.id)) next.delete(ch.id);
+                            else next.add(ch.id);
+                            return next;
+                          });
+                          return;
+                        }
+                        void enterStep4(ch.id);
+                      }}
                     >
                       <div style={{display: 'flex', flexDirection: 'column', gap: '6px', width: '100%'}}>
                         <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px'}}>
-                          <span style={{fontWeight: 700, color: isActive ? '#00ffcc' : '#f1f5f9'}}>
+                          <span style={{display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: isSelectedForDelete ? '#fca5a5' : isActive ? '#00ffcc' : '#f1f5f9'}}>
+                            {chapterDeleteMode && (
+                              <input
+                                type="checkbox"
+                                checked={isSelectedForDelete}
+                                readOnly
+                                aria-label={`انتخاب ${chapterLabel(ch)} برای حذف`}
+                                style={{accentColor: '#ef4444', cursor: 'pointer'}}
+                              />
+                            )}
                             {chapterLabel(ch)}
                           </span>
                           {totalImgs > 0 && (
@@ -3971,31 +4099,6 @@ export function BatchPanel({
                           })}
                         </div>
                       </div>
-                      <div style={{display: 'flex', alignItems: 'center', gap: '6px'}}>
-                        <button
-                          type="button"
-                          className="ghost small"
-                          style={{padding: '2px 8px', fontSize: '0.75rem'}}
-                          onClick={event => {
-                            event.stopPropagation();
-                            void enterStep4(ch.id);
-                          }}
-                        >
-                          ورود ↗
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-button trash"
-                          title="حذف این چپتر با تصاویرش"
-                          style={{color: '#f87171', padding: '2px 4px'}}
-                          onClick={event => {
-                            event.stopPropagation();
-                            void handleDeleteChapter(ch);
-                          }}
-                        >
-                          🗑️
-                        </button>
-                      </div>
                     </div>
                   );
                 })}
@@ -4012,7 +4115,8 @@ export function BatchPanel({
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {prepStep === 4 && (
         <section className={`wizard-card${busy ? ' is-processing-lock' : ''}`} aria-live="polite">

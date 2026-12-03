@@ -227,7 +227,7 @@ describe('ورود به مرحلهٔ ۴', () => {
 
     fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
     fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
-    fireEvent.click((await screen.findAllByRole('button', {name: 'ورود ↗'}))[0]);
+    fireEvent.click(await screen.findByText('چپتر ۱'));
 
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(/هیچ تصویری ندارد/);
     expect(screen.getByRole('heading', {name: /مرحله ۳: انتخاب چپتر/})).toBeInTheDocument();
@@ -997,5 +997,50 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
       {timeout: 1500},
     );
     setItemSpy.mockRestore();
+  });
+
+  it('در مرحله ۳ چپترهای دارای مرحله ۷ سبز به‌طور پیش‌فرض مخفی می‌شوند و حذف گروهی از دکمه بالا کار می‌کند', async () => {
+    const deletedIds: string[] = [];
+    const customChapters = [
+      {id: 'chap_01', name: 'چپتر ۱', chapterNumber: 1, totalPages: 5, donePages: 5, zipDone: true, cleanReviewed: false},
+      {id: 'chap_02', name: 'چپتر ۲', chapterNumber: 2, totalPages: 5, donePages: 2, zipDone: false, cleanReviewed: false},
+    ];
+    mockProjectApi([], '', (url, init) => {
+      if (url === '/api/projects/proj_test/chapters/chap_02' && init?.method === 'DELETE') {
+        deletedIds.push('chap_02');
+        return {ok: true, status: 200, json: async () => ({ok: true})};
+      }
+      if (url === '/api/projects/proj_test/chapters') {
+        return {ok: true, status: 200, json: async () => customChapters.filter(c => !deletedIds.includes(c.id))};
+      }
+      if (url === '/api/projects/proj_test/sync') {
+        return {ok: true, status: 200, json: async () => ({chapters: customChapters.filter(c => !deletedIds.includes(c.id))})};
+      }
+      return undefined;
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<WizardHarness onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
+
+    // پیش‌فرض فقط چپتر ۲ (نیمه‌کاره) دیده می‌شود و چپتر ۱ (مرحله ۷ سبز) مخفی است
+    expect(await screen.findByText('چپتر ۲')).toBeInTheDocument();
+    expect(screen.queryByText('چپتر ۱')).toBeNull();
+    expect(screen.queryByRole('button', {name: 'ورود ↗'})).toBeNull();
+
+    // با «نمایش همه» هر دو دیده می‌شوند
+    fireEvent.click(screen.getByRole('button', {name: /نمایش همه/}));
+    expect(screen.getByText('چپتر ۱')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: /نیمه‌کاره‌ها/}));
+    expect(screen.queryByText('چپتر ۱')).toBeNull();
+
+    // ورود به حالت حذف از دکمه بالا، انتخاب چپتر ۲ و حذف
+    fireEvent.click(screen.getByRole('button', {name: /پاک کردن/}));
+    fireEvent.click(screen.getByText('چپتر ۲'));
+    fireEvent.click(screen.getByRole('button', {name: 'پاک کردن (1)'}));
+
+    await waitFor(() => expect(deletedIds).toEqual(['chap_02']));
+    confirmSpy.mockRestore();
   });
 });
