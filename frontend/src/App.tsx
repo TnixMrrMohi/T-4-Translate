@@ -2599,7 +2599,6 @@ export function App() {
         const pct = Math.round((dlJob?.fraction ?? 0) * 100);
         return (
           <Overlay label="وضعیت دانلود پس‌زمینه" onBackdropClick={() => setHeaderDownloadJobId(null)}>
-            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%'}}>
               <div
                 style={{
                   background: '#0b1220',
@@ -2650,7 +2649,6 @@ export function App() {
                   )}
                 </div>
               </div>
-            </div>
           </Overlay>
         );
       })()}

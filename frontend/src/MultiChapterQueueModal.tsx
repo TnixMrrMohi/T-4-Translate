@@ -232,15 +232,6 @@ export function MultiChapterQueueModal({
 
   return (
     <Overlay label="عملیات گروهی چپترها" onBackdropClick={onClose}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: '100%',
-          height: '100%',
-        }}
-      >
         <div
           style={{
             background: '#0b1220',
@@ -260,14 +251,6 @@ export function MultiChapterQueueModal({
             <h3 style={{margin: 0, fontSize: '16px', color: '#9bf3cc'}}>
               عملیات گروهی روی چپترها{projectName || status?.projectName ? ` (${projectName || status?.projectName})` : ''}
             </h3>
-            <button
-              type="button"
-              className="batch-btn-compact ghost"
-              onClick={onClose}
-              style={{fontSize: '12px', padding: '3px 10px'}}
-            >
-              مخفی کردن
-            </button>
           </div>
 
           {hasActiveJob && status && (
@@ -461,7 +444,6 @@ export function MultiChapterQueueModal({
               </div>
             </>
         </div>
-      </div>
     </Overlay>
   );
 }
