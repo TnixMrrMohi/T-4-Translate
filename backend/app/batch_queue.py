@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -83,8 +85,12 @@ class QueueHandlers:
 class QueueState:
     project_id: str
     stage: str = "extract"  # "extract" | "clean" | "render"
+    job_id: str = ""
+    project_name: str = ""
+    status: str = "idle"  # "idle" | "queued" | "running" | "completed" | "cancelled" | "failed"
     running: bool = False
     cancel_requested: bool = False
+    created_at: str = ""
     chapter_ids: List[str] = field(default_factory=list)
     completed_ids: List[str] = field(default_factory=list)
     failed: List[Dict[str, str]] = field(default_factory=list)
@@ -104,10 +110,16 @@ class QueueState:
             sub = (self.page_done / self.page_total) if self.page_total > 0 else 0.0
             fraction = min(1.0, (done_count + (sub if self.running else 0.0)) / total)
         return {
+            "jobId": self.job_id,
+            "type": "batch",
             "projectId": self.project_id,
+            "projectName": self.project_name,
             "stage": self.stage,
+            "status": self.status,
+            "queued": self.status == "queued",
             "running": self.running,
             "cancelRequested": self.cancel_requested,
+            "createdAt": self.created_at,
             "total": total,
             "completedIds": list(self.completed_ids),
             "failed": list(self.failed),
@@ -138,6 +150,8 @@ def eligible_chapters(
         if not cid:
             continue
         ch = pm.get_chapter(project_id, cid) or summary
+        if ch.get("markedDone") or summary.get("markedDone"):
+            continue
         pages = ch.get("pages") or []
         has_extracted = len(pages) > 0
         has_translated = bool(str(ch.get("translated") or "").strip())
@@ -171,26 +185,88 @@ def eligible_chapters(
 
 
 class BatchQueueManager:
-    """مدیر صف چندچپتری در حافظهٔ سرور (یک صف فعال برای هر پروژه)."""
+    """مدیر صف سراسری چندچپتری در حافظهٔ سرور (اجرای ترتیبی پشت‌سرهم بین پروژه‌ها و مراحل)."""
 
     def __init__(self) -> None:
+        self._jobs: List[QueueState] = []
         self._queues: Dict[str, QueueState] = {}
+        self._pending: List[tuple[QueueState, QueueHandlers, Callable[[], ProjectManager]]] = []
+        self._worker_task: Optional[asyncio.Task] = None
+
+    def _find_job(self, job_id: str) -> Optional[QueueState]:
+        for job in self._jobs:
+            if job.job_id == job_id:
+                return job
+        return None
+
+    def _project_jobs(self, project_id: str) -> List[QueueState]:
+        return [j for j in self._jobs if j.project_id == project_id]
+
+    def _pick_project_job(self, project_id: str, job_id: Optional[str] = None) -> Optional[QueueState]:
+        if job_id:
+            found = self._find_job(job_id)
+            if found and found.project_id == project_id:
+                return found
+        proj_jobs = self._project_jobs(project_id)
+        for status in ("running", "queued"):
+            for job in proj_jobs:
+                if job.status == status:
+                    return job
+        return proj_jobs[-1] if proj_jobs else None
 
     def get_status(
         self,
         project_id: str,
         pm_factory: Callable[[], ProjectManager] = ProjectManager,
+        job_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        state = self._queues.get(project_id)
+        state = self._pick_project_job(project_id, job_id=job_id)
         data = (QueueState(project_id=project_id) if state is None else state).to_dict()
         data["eligible"] = eligible_chapters(project_id, pm_factory)
+        data["jobs"] = [j.to_dict() for j in reversed(self._project_jobs(project_id))]
         return data
 
+    def list_jobs(self) -> List[Dict[str, Any]]:
+        return [j.to_dict() for j in reversed(self._jobs)]
+
+    def get_job(
+        self,
+        job_id: str,
+        pm_factory: Callable[[], ProjectManager] = ProjectManager,
+    ) -> Optional[Dict[str, Any]]:
+        job = self._find_job(job_id)
+        if job is None:
+            return None
+        data = job.to_dict()
+        data["eligible"] = eligible_chapters(job.project_id, pm_factory)
+        return data
+
+    def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        job = self._find_job(job_id)
+        if job is None:
+            return None
+        if job.status == "queued":
+            job.cancel_requested = True
+            job.status = "cancelled"
+            job.running = False
+            job.detail = "صف از لیست انتظار لغو شد."
+            self._pending = [(st, h, f) for (st, h, f) in self._pending if st.job_id != job_id]
+        elif job.running:
+            job.cancel_requested = True
+            job.detail = "در حال لغو صف پس از توقف عملیات جاری…"
+        return job.to_dict()
+
+    def dismiss_job(self, job_id: str) -> bool:
+        job = self._find_job(job_id)
+        if job is None or job.status in ("queued", "running"):
+            return False
+        self._jobs = [j for j in self._jobs if j.job_id != job_id]
+        return True
+
     def cancel(self, project_id: str) -> Dict[str, Any]:
-        state = self._queues.get(project_id)
-        if state and state.running:
-            state.cancel_requested = True
-            state.detail = "در حال لغو صف پس از توقف عملیات جاری…"
+        for job in self._project_jobs(project_id):
+            if job.status in ("queued", "running"):
+                self.cancel_job(job.job_id)
         return self.get_status(project_id)
 
     def start(
@@ -201,27 +277,53 @@ class BatchQueueManager:
         handlers: QueueHandlers,
         pm_factory: Callable[[], ProjectManager] = ProjectManager,
     ) -> Dict[str, Any]:
-        existing = self._queues.get(project_id)
-        if existing and existing.running:
-            raise RuntimeError("یک صف عملیات گروهی هم‌اکنون در حال اجراست.")
         if stage not in ("extract", "clean", "render"):
             raise ValueError(f"مرحلهٔ نامعتبر: {stage}")
         cleaned_ids = [cid for cid in chapter_ids if cid]
         if not cleaned_ids:
             raise ValueError("هیچ چپتری انتخاب نشده است.")
 
+        pm = pm_factory()
+        proj = pm.get_project(project_id) or {}
+        project_name = str(proj.get("name") or project_id)
+
         state = QueueState(
             project_id=project_id,
+            project_name=project_name,
             stage=stage,
-            running=True,
+            job_id=f"batch-{uuid.uuid4().hex[:10]}",
+            status="queued",
+            running=False,
+            created_at=datetime.now(timezone.utc).isoformat(),
             chapter_ids=cleaned_ids,
-            detail=f"آماده‌سازی صف برای {len(cleaned_ids)} چپتر…",
+            detail=f"در صف انتظار برای {len(cleaned_ids)} چپتر…",
         )
+        self._jobs.append(state)
         self._queues[project_id] = state
-        state.task = asyncio.create_task(
-            self._run_queue(state, handlers, pm_factory)
-        )
+        self._pending.append((state, handlers, pm_factory))
+        if self._worker_task is None or self._worker_task.done():
+            self._worker_task = asyncio.create_task(self._worker_loop())
+        state.task = self._worker_task
         return state.to_dict()
+
+    async def _worker_loop(self) -> None:
+        while self._pending:
+            state, handlers, pm_factory = self._pending.pop(0)
+            if state.cancel_requested or state.status == "cancelled":
+                state.status = "cancelled"
+                state.running = False
+                continue
+            state.status = "running"
+            state.running = True
+            state.detail = f"شروع پردازش {len(state.chapter_ids)} چپتر…"
+            try:
+                await self._run_queue(state, handlers, pm_factory)
+            except Exception as exc:
+                log.exception("Worker loop isolated failure for job %s", state.job_id)
+                state.running = False
+                state.status = "failed"
+                state.error = str(exc) or "خطای غیرمنتظره در صف"
+                state.detail = f"خطا در اجرای صف: {state.error}"
 
     async def _run_queue(
         self,
@@ -229,8 +331,8 @@ class BatchQueueManager:
         handlers: QueueHandlers,
         pm_factory: Callable[[], ProjectManager],
     ) -> None:
-        pm = pm_factory()
         try:
+            pm = pm_factory()
             for idx, chapter_id in enumerate(state.chapter_ids):
                 if state.cancel_requested:
                     state.detail = "صف با درخواست کاربر لغو شد."
@@ -282,6 +384,12 @@ class BatchQueueManager:
             state.running = False
             state.current_chapter_id = None
             state.current_chapter_name = ""
+            if state.cancel_requested:
+                state.status = "cancelled"
+            elif state.error or (state.failed and not state.completed_ids):
+                state.status = "failed"
+            else:
+                state.status = "completed"
 
     async def _process_extract(
         self,

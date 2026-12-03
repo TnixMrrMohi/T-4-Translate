@@ -80,6 +80,32 @@
 .app-header .header-context{display:flex;flex-direction:column;align-items:flex-start;gap:1px;line-height:1.15;max-width:130px;border-right:1px solid #ffffff22;padding-right:10px}
 .app-header .header-context-project{font-size:9.5px;color:#8ad6c6;opacity:.92;white-space:nowrap}
 .app-header .header-context-chapter{font-size:9px;color:#a7b8c4;opacity:.85;white-space:nowrap}
+.header-jobs-wrap{position:relative;display:flex;align-items:center}
+.header-jobs-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;font-size:11.5px;border-radius:999px;background:#10222b;color:#cbd5e1;border:1px solid #ffffff26;cursor:pointer;white-space:nowrap;transition:all .15s ease}
+.header-jobs-btn:hover{background:#16313e;border-color:#38bdf888;color:#fff}
+.header-jobs-btn.is-active{border-color:#00ffcc88;color:#9bf3cc;background:#0f2b29}
+.header-jobs-dot{width:7px;height:7px;border-radius:50%;background:#00ffcc;box-shadow:0 0 8px #00ffcc;animation:headerJobPulse 1.4s infinite ease-in-out}
+@keyframes headerJobPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.78)}}
+.header-jobs-popover{position:absolute;top:calc(100% + 8px);right:0;width:320px;max-width:88vw;background:#0b1220;border:1px solid rgba(56,189,248,.35);border-radius:12px;box-shadow:0 18px 48px rgba(0,0,0,.72);padding:10px;z-index:1200;display:flex;flex-direction:column;gap:8px}
+.header-jobs-popover-head{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:700;color:#9bf3cc;padding:0 2px 4px;border-bottom:1px solid rgba(255,255,255,.08)}
+.header-jobs-close{background:transparent;border:none;color:#94a3b8;font-size:11.5px;cursor:pointer;padding:2px 6px}
+.header-jobs-close:hover{color:#fff}
+.header-jobs-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto}
+.header-job-row{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:9px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.header-job-row:hover{background:rgba(56,189,248,.08);border-color:rgba(56,189,248,.35)}
+.header-job-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.header-job-title{font-size:12px;font-weight:600;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.header-job-badges{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.header-job-status{font-size:10.5px;padding:1px 6px;border-radius:999px;background:rgba(148,163,184,.16);color:#cbd5e1}
+.header-job-status.is-running{background:rgba(0,255,204,.16);color:#5eead4}
+.header-job-status.is-queued{background:rgba(251,191,36,.16);color:#fcd34d}
+.header-job-status.is-completed{background:rgba(16,185,129,.18);color:#34d399}
+.header-job-status.is-failed,.header-job-status.is-cancelled{background:rgba(248,113,113,.16);color:#fca5a5}
+.header-job-dismiss{background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:11px;padding:0 3px;line-height:1}
+.header-job-dismiss:hover{color:#f87171}
+.header-job-detail{font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.header-job-bar{width:100%;height:4px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden}
+.header-job-bar-fill{height:100%;background:linear-gradient(90deg,#00ffcc,#38bdf8);transition:width .25s ease}
 .app-header .reset{position:absolute;left:20px;padding:6px 14px;font-size:12px;background:#1b2a2a;color:#9bf3cc;border:1px solid #00ffcc55;border-radius:8px;transition:all .15s ease}
 /* دکمه‌های گوشهٔ چپ هدر: ریست و «تنظیمات و مدل‌ها» کنار هم */
 .app-header .header-tools{position:absolute;left:20px;display:flex;gap:8px;align-items:center}

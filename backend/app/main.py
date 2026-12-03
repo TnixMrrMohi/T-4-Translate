@@ -3410,6 +3410,7 @@ class ProjectStateInput(BaseModel):
     cleanReviewed: bool | None = None
     renderDone: bool | None = None
     zipDone: bool | None = None
+    markedDone: bool | None = None
     settings: dict | None = None
     sourcePath: str | None = None
     sourceMode: str | None = None
@@ -3428,6 +3429,7 @@ class CrawlerMapInput(BaseModel):
 
 class CrawlerDownloadInput(BaseModel):
     series_name: str
+    project_id: str | None = None
     target_dir: str | None = None
     mode: str = "missing"  # "missing", "all", "range"
     range_from: float = 0
@@ -3547,12 +3549,17 @@ _crawler_state: dict = {"running": False, "status": "idle", "progress": {}}
 
 @app.get("/api/crawler/status")
 def get_crawler_status() -> dict:
-    return _crawler_state
+    if _crawler_state.get("running"):
+        return _crawler_state
+    from app.download_jobs import download_manager
+    return download_manager.latest_status()
 
 
 @app.post("/api/crawler/cancel")
 def cancel_crawler() -> dict:
     _crawler_state["cancel_requested"] = True
+    from app.download_jobs import download_manager
+    download_manager.cancel_all_running()
     return {"ok": True}
 
 
@@ -3656,6 +3663,7 @@ async def crawler_build_map(data: CrawlerMapInput) -> dict:
 @app.post("/api/crawler/download")
 async def crawler_start_download(data: CrawlerDownloadInput) -> dict:
     from app.crawler import MangaCrawler
+    from app.download_jobs import download_manager
     if not data.series_name.strip():
         raise HTTPException(400, "نام پروژه الزامی است.")
 
@@ -3665,35 +3673,22 @@ async def crawler_start_download(data: CrawlerDownloadInput) -> dict:
     if not manifest.get("chapters"):
         raise HTTPException(400, "هیچ چپتری برای دانلود پیدا نشد. ابتدا آدرس چپترها را بررسی کنید.")
 
-    _crawler_state.update({"running": True, "status": "downloading", "cancel_requested": False, "progress": {}})
-
-    def report(info: dict):
-        _crawler_state["progress"] = info
-
-    def check_cancel() -> bool:
-        return bool(_crawler_state.get("cancel_requested"))
-
-    try:
-        result = await asyncio.to_thread(
-            crawler.download_chapters,
-            mode=data.mode,
-            range_from=data.range_from,
-            range_to=data.range_to,
-            on_progress=report,
-            cancel_check=check_cancel,
-        )
-        return {
-            "ok": True,
-            "result": result,
-            "projectPath": str(proj_path),
-            "enPath": str(crawler.en_dir),
-            "faPath": str(crawler.fa_dir),
-        }
-    except Exception as exc:
-        raise HTTPException(500, f"خطا در دانلود چپترها: {str(exc)}") from None
-    finally:
-        _crawler_state["running"] = False
-        _crawler_state["status"] = "idle"
+    job = download_manager.start(
+        series_name=data.series_name.strip(),
+        project_id=data.project_id,
+        proj_path=proj_path,
+        mode=data.mode,
+        range_from=data.range_from,
+        range_to=data.range_to,
+    )
+    return {
+        "ok": True,
+        "jobId": job["jobId"],
+        "job": job,
+        "projectPath": str(proj_path),
+        "enPath": str(crawler.en_dir),
+        "faPath": str(crawler.fa_dir),
+    }
 
 
 @app.get("/api/projects/{project_id}/chapters")
@@ -3815,9 +3810,67 @@ def _queue_handlers():
 
 
 @app.get("/api/projects/{project_id}/batch-queue")
-def get_project_batch_queue(project_id: str) -> dict:
+def get_project_batch_queue(project_id: str, jobId: str | None = None) -> dict:
     from app.batch_queue import queue_manager
-    return queue_manager.get_status(project_id)
+    return queue_manager.get_status(project_id, job_id=jobId)
+
+
+@app.get("/api/background-jobs")
+def list_background_jobs() -> dict:
+    from app.batch_queue import queue_manager
+    from app.download_jobs import download_manager
+
+    jobs = download_manager.list_jobs() + queue_manager.list_jobs()
+    jobs.sort(
+        key=lambda j: (
+            0 if j.get("status") == "running" else (1 if j.get("status") == "queued" else 2),
+            -(len(j.get("createdAt") or "")),
+            j.get("createdAt") or "",
+        )
+    )
+    # Sort within same priority by createdAt descending
+    active = [j for j in jobs if j.get("status") in ("running", "queued")]
+    finished = [j for j in jobs if j.get("status") not in ("running", "queued")]
+    active.sort(key=lambda j: j.get("createdAt") or "", reverse=True)
+    finished.sort(key=lambda j: j.get("createdAt") or "", reverse=True)
+    ordered = active + finished
+    return {
+        "jobs": ordered,
+        "activeCount": len(active),
+    }
+
+
+@app.get("/api/background-jobs/{job_id}")
+def get_background_job(job_id: str) -> dict:
+    from app.batch_queue import queue_manager
+    from app.download_jobs import download_manager
+
+    job = download_manager.get_job(job_id) or queue_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "جاب یافت نشد.")
+    return job
+
+
+@app.post("/api/background-jobs/{job_id}/cancel")
+def cancel_background_job(job_id: str) -> dict:
+    from app.batch_queue import queue_manager
+    from app.download_jobs import download_manager
+
+    job = download_manager.cancel_job(job_id) or queue_manager.cancel_job(job_id)
+    if job is None:
+        raise HTTPException(404, "جاب یافت نشد.")
+    return job
+
+
+@app.post("/api/background-jobs/{job_id}/dismiss")
+def dismiss_background_job(job_id: str) -> dict:
+    from app.batch_queue import queue_manager
+    from app.download_jobs import download_manager
+
+    ok = download_manager.dismiss_job(job_id) or queue_manager.dismiss_job(job_id)
+    if not ok:
+        raise HTTPException(400, "جاب یافت نشد یا هنوز در حال اجراست.")
+    return {"ok": True, "jobId": job_id}
 
 
 @app.post("/api/projects/{project_id}/batch-queue")

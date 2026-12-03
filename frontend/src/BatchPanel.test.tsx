@@ -1043,4 +1043,35 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     await waitFor(() => expect(deletedIds).toEqual(['chap_02']));
     confirmSpy.mockRestore();
   });
+
+  it('در مرحله ۳ با دکمه انجام‌شده می‌توان چپتر نیمه‌کاره را علامت زد تا تیک‌هایش سبز و از فیلتر مخفی شود', async () => {
+    const markedIds: string[] = [];
+    const customChapters = [
+      {id: 'chap_01', name: 'چپتر ۱', chapterNumber: 1, totalPages: 5, donePages: 0, zipDone: false, markedDone: false},
+    ];
+    mockProjectApi([], '', (url, init) => {
+      if (url === '/api/projects/proj_test/chapters/chap_01/save-state' && init?.method === 'POST') {
+        markedIds.push('chap_01');
+        customChapters[0] = {...customChapters[0], zipDone: true, markedDone: true};
+        return {ok: true, status: 200, json: async () => customChapters[0]};
+      }
+      if (url === '/api/projects/proj_test/chapters') {
+        return {ok: true, status: 200, json: async () => [...customChapters]};
+      }
+      return undefined;
+    });
+
+    render(<WizardHarness onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
+
+    expect(await screen.findByText('چپتر ۱')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', {name: /انجام‌شده/}));
+    fireEvent.click(screen.getByText('چپتر ۱'));
+    fireEvent.click(screen.getByRole('button', {name: 'تأیید انجام‌شده (1)'}));
+
+    await waitFor(() => expect(markedIds).toEqual(['chap_01']));
+    await waitFor(() => expect(screen.queryByText('چپتر ۱')).toBeNull());
+  });
 });

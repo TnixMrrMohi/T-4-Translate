@@ -333,6 +333,7 @@ class ProjectManager:
                             ch_item["cleanReviewed"] = bool(raw_ch.get("cleanReviewed"))
                             ch_item["renderDone"] = bool(raw_ch.get("renderDone")) or (ch_step >= 4 and all_done)
                             ch_item["zipDone"] = bool(raw_ch.get("zipDone"))
+                            ch_item["markedDone"] = bool(raw_ch.get("markedDone"))
                             self._atomic_write_json(ch_path, raw_ch)
                         except Exception:
                             pass
@@ -762,7 +763,7 @@ class ProjectManager:
 
         allowed_keys = {
             "name", "step", "pages", "outFiles", "combined", "translated",
-            "cleanDone", "cleanReviewed", "renderDone", "zipDone", "settings", "sourcePath", "sourceMode", "chapterNumber",
+            "cleanDone", "cleanReviewed", "renderDone", "zipDone", "markedDone", "settings", "sourcePath", "sourceMode", "chapterNumber",
         }
         for k, v in state_update.items():
             if k in allowed_keys and v is not None:
@@ -795,6 +796,7 @@ class ProjectManager:
                             ch["cleanReviewed"] = bool(ch_data.get("cleanReviewed"))
                             ch["renderDone"] = bool(ch_data.get("renderDone"))
                             ch["zipDone"] = bool(ch_data.get("zipDone"))
+                            ch["markedDone"] = bool(ch_data.get("markedDone"))
                             ch["updatedAt"] = now_iso
                             if ch_data.get("sourcePath"):
                                 ch["sourcePath"] = ch_data["sourcePath"]

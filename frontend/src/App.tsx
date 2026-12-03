@@ -10,6 +10,7 @@ import {persianFontName} from './fontName';
 import {fontCssFamily, loadFont} from './fontFace';
 import SystemPanel from './SystemPanel';
 import {BatchPanel} from './BatchPanel';
+import {MultiChapterQueueModal} from './MultiChapterQueueModal';
 import {copyToClipboard} from './clipboard';
 import {DEFAULT_TRANSLATION_PROMPT, getStoredPromptTemplate} from './promptTemplate';
 import type {LayoutDoc, TextOverrides} from './TextLayoutEditor';
@@ -1321,6 +1322,70 @@ export function App() {
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchHasWork, setBatchHasWork] = useState(false);
   const [batchContext, setBatchContext] = useState<{projectName: string; chapterLabel: string | null} | null>(null);
+  const [backgroundJobs, setBackgroundJobs] = useState<Array<{
+    jobId: string;
+    type: 'download' | 'batch';
+    projectId?: string | null;
+    projectName?: string;
+    stage?: 'extract' | 'clean' | 'render' | 'export';
+    status: 'idle' | 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+    queued?: boolean;
+    running?: boolean;
+    cancelRequested?: boolean;
+    createdAt?: string;
+    fraction?: number;
+    detail?: string;
+    error?: string;
+    total?: number;
+    completedIds?: string[];
+    chapterTitle?: string;
+    imageCurrent?: number;
+    imageTotal?: number;
+    chaptersDone?: number;
+    chaptersTotal?: number;
+  }>>([]);
+  const [jobsPopoverOpen, setJobsPopoverOpen] = useState(false);
+  const [headerBatchModal, setHeaderBatchModal] = useState<{projectId: string; jobId: string; projectName?: string} | null>(null);
+  const [headerDownloadJobId, setHeaderDownloadJobId] = useState<string | null>(null);
+  const jobsWrapRef = useRef<HTMLDivElement>(null);
+
+  const fetchBackgroundJobs = async () => {
+    try {
+      const res = await fetch('/api/background-jobs');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.jobs)) {
+        setBackgroundJobs(data.jobs);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    void fetchBackgroundJobs();
+  }, []);
+
+  const activeJobsCount = backgroundJobs.filter(j => j.status === 'running' || j.status === 'queued').length;
+
+  useEffect(() => {
+    const intervalMs = activeJobsCount > 0 || jobsPopoverOpen || headerDownloadJobId ? 1500 : 6000;
+    const id = window.setInterval(() => {
+      void fetchBackgroundJobs();
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [activeJobsCount, jobsPopoverOpen, headerDownloadJobId]);
+
+  useEffect(() => {
+    if (!jobsPopoverOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (jobsWrapRef.current && !jobsWrapRef.current.contains(event.target as Node)) {
+        setJobsPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [jobsPopoverOpen]);
   const layoutRenderTimer = useRef<number | null>(null);
   const [sourceVersion, setSourceVersion] = useState(0);
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -2396,6 +2461,107 @@ export function App() {
               )}
             </div>
           )}
+          {backgroundJobs.length > 0 && (
+            <div className="header-jobs-wrap" ref={jobsWrapRef}>
+              <button
+                type="button"
+                className={`header-jobs-btn${activeJobsCount > 0 ? ' is-active' : ''}`}
+                aria-expanded={jobsPopoverOpen}
+                onClick={() => setJobsPopoverOpen(prev => !prev)}
+                title="لیست کارهای پس‌زمینه"
+              >
+                {activeJobsCount > 0 && <span className="header-jobs-dot" aria-hidden="true" />}
+                <span>کارها ({activeJobsCount > 0 ? activeJobsCount : backgroundJobs.length})</span>
+              </button>
+              {jobsPopoverOpen && (
+                <div className="header-jobs-popover" role="dialog" aria-label="لیست جاب‌های پس‌زمینه">
+                  <div className="header-jobs-popover-head">
+                    <span>لیست جاب‌ها</span>
+                    <button
+                      type="button"
+                      className="header-jobs-close"
+                      onClick={() => setJobsPopoverOpen(false)}
+                    >
+                      بستن
+                    </button>
+                  </div>
+                  <div className="header-jobs-list">
+                    {backgroundJobs.map(item => {
+                      const typeLabel =
+                        item.type === 'download'
+                          ? '📥 دانلود'
+                          : item.stage === 'extract'
+                            ? '🔍 استخراج'
+                            : item.stage === 'clean'
+                              ? '🧹 پاک‌سازی'
+                              : '🎨 درج ترجمه';
+                      const statusLabel =
+                        item.status === 'running'
+                          ? 'در حال اجرا'
+                          : item.status === 'queued'
+                            ? 'در صف'
+                            : item.status === 'completed'
+                              ? 'تکمیل شد'
+                              : item.status === 'cancelled'
+                                ? 'لغو شد'
+                                : 'خطا';
+                      const pct = Math.round((item.fraction ?? 0) * 100);
+                      const canDismiss = item.status !== 'running' && item.status !== 'queued';
+                      return (
+                        <div
+                          key={item.jobId}
+                          className={`header-job-row is-${item.status}`}
+                          onClick={() => {
+                            setJobsPopoverOpen(false);
+                            if (item.type === 'batch' && item.projectId) {
+                              setHeaderBatchModal({
+                                projectId: item.projectId,
+                                jobId: item.jobId,
+                                projectName: item.projectName,
+                              });
+                            } else if (item.type === 'download') {
+                              setHeaderDownloadJobId(item.jobId);
+                            }
+                          }}
+                        >
+                          <div className="header-job-top">
+                            <span className="header-job-title">
+                              {typeLabel} — {item.projectName || 'پروژه'}
+                            </span>
+                            <div className="header-job-badges">
+                              <span className={`header-job-status is-${item.status}`}>{statusLabel}</span>
+                              {canDismiss && (
+                                <button
+                                  type="button"
+                                  className="header-job-dismiss"
+                                  title="حذف از لیست"
+                                  onClick={async e => {
+                                    e.stopPropagation();
+                                    await fetch(`/api/background-jobs/${item.jobId}/dismiss`, {method: 'POST'}).catch(() => {});
+                                    void fetchBackgroundJobs();
+                                  }}
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="header-job-detail">
+                            {item.detail || (item.status === 'running' ? `${pct}%` : '')}
+                          </div>
+                          {(item.status === 'running' || item.status === 'queued') && (
+                            <div className="header-job-bar">
+                              <div className="header-job-bar-fill" style={{width: `${pct}%`}} />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
@@ -2410,10 +2576,84 @@ export function App() {
           activeProjectId={activeProjectId}
           onActiveProjectChange={handleSelectProject}
           onActiveContextChange={setBatchContext}
+          onBackgroundJobsChanged={() => void fetchBackgroundJobs()}
           initialFiles={initialBatchFiles}
           onClearInitialFiles={() => setInitialBatchFiles([])}
         />
       )}
+
+      {headerBatchModal && (
+        <MultiChapterQueueModal
+          open
+          projectId={headerBatchModal.projectId}
+          jobId={headerBatchModal.jobId}
+          projectName={headerBatchModal.projectName}
+          onClose={() => setHeaderBatchModal(null)}
+          onJobsChanged={() => void fetchBackgroundJobs()}
+          onChaptersUpdated={() => void fetchBackgroundJobs()}
+        />
+      )}
+
+      {headerDownloadJobId && (() => {
+        const dlJob = backgroundJobs.find(j => j.jobId === headerDownloadJobId);
+        const pct = Math.round((dlJob?.fraction ?? 0) * 100);
+        return (
+          <Overlay label="وضعیت دانلود پس‌زمینه" onBackdropClick={() => setHeaderDownloadJobId(null)}>
+            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%'}}>
+              <div
+                style={{
+                  background: '#0b1220',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  borderRadius: '14px',
+                  padding: '20px 22px',
+                  maxWidth: '460px',
+                  width: '90vw',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                  boxShadow: '0 24px 60px rgba(0, 0, 0, 0.7)',
+                }}
+              >
+                <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px'}}>
+                  <h3 style={{margin: 0, fontSize: '15px', color: '#7dd3fc'}}>
+                    📥 دانلود مانوا: {dlJob?.projectName || 'پروژه'}
+                  </h3>
+                  <button
+                    type="button"
+                    className="batch-btn-compact ghost"
+                    onClick={() => setHeaderDownloadJobId(null)}
+                    style={{fontSize: '12px', padding: '3px 10px'}}
+                  >
+                    مخفی کردن
+                  </button>
+                </div>
+                <div style={{fontSize: '13px', color: '#cbd5e1'}}>
+                  {dlJob?.detail || 'در حال دریافت…'}
+                </div>
+                <div className="header-job-bar" style={{height: '8px'}}>
+                  <div className="header-job-bar-fill" style={{width: `${pct}%`}} />
+                </div>
+                <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#94a3b8'}}>
+                  <span>{pct}%</span>
+                  {dlJob?.status === 'running' && (
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
+                      disabled={dlJob.cancelRequested}
+                      onClick={async () => {
+                        await fetch(`/api/background-jobs/${headerDownloadJobId}/cancel`, {method: 'POST'}).catch(() => {});
+                        void fetchBackgroundJobs();
+                      }}
+                    >
+                      {dlJob.cancelRequested ? 'در حال لغو…' : 'لغو دانلود'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </Overlay>
+        );
+      })()}
 
       <div className="layout" style={batchOpen ? {display: 'none'} : undefined}>
         {/* ستون راست: پنج مرحله و پیش‌نمایش تصویر همان مرحله */}

@@ -12,8 +12,12 @@ export type EligibleChapter = {
 };
 
 export type BatchQueueStatus = {
+  jobId?: string;
   projectId: string;
+  projectName?: string;
   stage: QueueStage;
+  status?: 'idle' | 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+  queued?: boolean;
   running: boolean;
   cancelRequested: boolean;
   total: number;
@@ -37,9 +41,12 @@ export type BatchQueueStatus = {
 type Props = {
   open: boolean;
   projectId: string;
+  jobId?: string | null;
+  projectName?: string;
   onClose: () => void;
   onChaptersUpdated: () => void;
   onRunningChange?: (running: boolean, detail?: string) => void;
+  onJobsChanged?: () => void;
 };
 
 const STAGE_TABS: Array<{id: QueueStage; label: string; emptyHint: string}> = [
@@ -66,7 +73,7 @@ const STAGE_TABS: Array<{id: QueueStage; label: string; emptyHint: string}> = [
 ];
 
 export function MultiChapterQueueModal({
-  open, projectId, onClose, onChaptersUpdated, onRunningChange,
+  open, projectId, jobId, projectName, onClose, onChaptersUpdated, onRunningChange, onJobsChanged,
 }: Props) {
   const [stage, setStage] = useState<QueueStage>('extract');
   const [status, setStatus] = useState<BatchQueueStatus | null>(null);
@@ -81,35 +88,39 @@ export function MultiChapterQueueModal({
   const fetchStatus = useCallback(async () => {
     if (!projectId) return;
     try {
-      const res = await fetch(`/api/projects/${projectId}/batch-queue`);
+      const qs = jobId ? `?jobId=${encodeURIComponent(jobId)}` : '';
+      const res = await fetch(`/api/projects/${projectId}/batch-queue${qs}`);
       if (!res.ok) return;
       const data = await res.json() as BatchQueueStatus;
       setStatus(data);
-      onRunningChange?.(data.running, data.detail);
+      const isActive = Boolean(data.running || data.queued);
+      onRunningChange?.(isActive, data.detail);
 
       const doneNow = data.completedIds?.length ?? 0;
-      if (doneNow > prevDoneRef.current || (wasRunningRef.current && !data.running)) {
+      if (doneNow > prevDoneRef.current || (wasRunningRef.current && !isActive)) {
         onChaptersUpdated();
+        onJobsChanged?.();
       }
       prevDoneRef.current = doneNow;
-      wasRunningRef.current = data.running;
+      wasRunningRef.current = isActive;
     } catch {
       // خطای موقت شبکه نادیده گرفته می‌شود تا پولینگ ادامه یابد.
     }
-  }, [projectId, onChaptersUpdated, onRunningChange]);
+  }, [projectId, jobId, onChaptersUpdated, onRunningChange, onJobsChanged]);
 
   useEffect(() => {
     if (!projectId) return;
     void fetchStatus();
-  }, [projectId, open, fetchStatus]);
+  }, [projectId, jobId, open, fetchStatus]);
 
   useEffect(() => {
-    if ((!open && !status?.running) || exportingZip) return;
+    const isActive = Boolean(status?.running || status?.queued);
+    if ((!open && !isActive) || exportingZip) return;
     const id = window.setInterval(() => {
       void fetchStatus();
     }, 1200);
     return () => window.clearInterval(id);
-  }, [open, status?.running, exportingZip, fetchStatus]);
+  }, [open, status?.running, status?.queued, exportingZip, fetchStatus]);
 
   const eligibleList = status?.eligible?.[stage] ?? [];
 
@@ -122,6 +133,8 @@ export function MultiChapterQueueModal({
   if (!open) return null;
 
   const running = Boolean(status?.running);
+  const queued = Boolean(status?.queued);
+  const hasActiveJob = running || queued;
   const activeTab = STAGE_TABS.find(t => t.id === stage)!;
   const allSelected = eligibleList.length > 0 && selectedIds.length === eligibleList.length;
 
@@ -134,7 +147,7 @@ export function MultiChapterQueueModal({
   };
 
   const startQueue = async () => {
-    if (!selectedIds.length || running || loading) return;
+    if (!selectedIds.length || loading) return;
     setError('');
     setLoading(true);
     try {
@@ -151,7 +164,9 @@ export function MultiChapterQueueModal({
       prevDoneRef.current = 0;
       wasRunningRef.current = true;
       setStatus(prev => (prev ? {...data, eligible: prev.eligible} : data));
+      setSelectedIds([]);
       onRunningChange?.(true, data.detail);
+      onJobsChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا در شروع صف');
     } finally {
@@ -161,10 +176,14 @@ export function MultiChapterQueueModal({
 
   const cancelQueue = async () => {
     try {
-      const res = await fetch(`/api/projects/${projectId}/batch-queue/cancel`, {method: 'POST'});
+      const targetUrl = status?.jobId
+        ? `/api/background-jobs/${status.jobId}/cancel`
+        : `/api/projects/${projectId}/batch-queue/cancel`;
+      const res = await fetch(targetUrl, {method: 'POST'});
       if (res.ok) {
         const data = await res.json() as BatchQueueStatus;
-        setStatus(data);
+        setStatus(prev => (prev ? {...prev, ...data, eligible: prev.eligible} : data));
+        onJobsChanged?.();
       }
     } catch {
       // ignore
@@ -239,7 +258,7 @@ export function MultiChapterQueueModal({
         >
           <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px'}}>
             <h3 style={{margin: 0, fontSize: '16px', color: '#9bf3cc'}}>
-              عملیات گروهی روی چپترها
+              عملیات گروهی روی چپترها{projectName || status?.projectName ? ` (${projectName || status?.projectName})` : ''}
             </h3>
             <button
               type="button"
@@ -247,19 +266,33 @@ export function MultiChapterQueueModal({
               onClick={onClose}
               style={{fontSize: '12px', padding: '3px 10px'}}
             >
-              بستن
+              مخفی کردن
             </button>
           </div>
 
-          {running && status ? (
-            <div style={{display: 'flex', flexDirection: 'column', gap: '12px'}}>
-              <div style={{fontSize: '13px', color: '#cbd5e1'}}>
-                در حال اجرای خودکار صف ({status.completedIds.length} از {status.total} چپتر تکمیل شده) — با رفرش صفحه هم متوقف نمی‌شود.
+          {hasActiveJob && status && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                padding: '12px',
+                borderRadius: '10px',
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(56, 189, 248, 0.3)',
+              }}
+            >
+              <div style={{fontSize: '12.5px', color: '#cbd5e1'}}>
+                {queued
+                  ? `این صف در نوبت اجراست (${status.total} چپتر) — می‌توانید مودال را مخفی کنید.`
+                  : `در حال اجرای خودکار صف (${status.completedIds.length} از ${status.total} چپتر تکمیل شده) — با مخفی کردن مودال متوقف نمی‌شود.`}
               </div>
               <BatchProgressBar
                 progress={{
                   fraction: status.fraction,
-                  label: `چپتر ${Math.min(status.total, status.completedIds.length + 1)} از ${status.total}${status.currentChapterName ? `: ${status.currentChapterName}` : ''}`,
+                  label: queued
+                    ? `در صف انتظار (${status.total} چپتر)`
+                    : `چپتر ${Math.min(status.total, status.completedIds.length + 1)} از ${status.total}${status.currentChapterName ? `: ${status.currentChapterName}` : ''}`,
                 }}
                 detail={status.detail}
                 ariaLabel="پیشرفت صف عملیات گروهی"
@@ -269,7 +302,7 @@ export function MultiChapterQueueModal({
                   چپترهای ناموفق: {status.failed.map(f => `${f.name} (${f.error})`).join('، ')}
                 </div>
               )}
-              <div style={{display: 'flex', justifyContent: 'flex-end'}}>
+              <div style={{display: 'flex', justifyContent: 'flex-end', gap: '8px'}}>
                 <button
                   type="button"
                   className="batch-btn-compact ghost"
@@ -280,8 +313,9 @@ export function MultiChapterQueueModal({
                 </button>
               </div>
             </div>
-          ) : (
-            <>
+          )}
+
+          <>
               <div style={{display: 'flex', gap: '6px', flexWrap: 'wrap'}}>
                 {STAGE_TABS.map(tab => {
                   const count = status?.eligible?.[tab.id]?.length ?? 0;
@@ -402,7 +436,7 @@ export function MultiChapterQueueModal({
 
               <div className="wizard-nav" style={{marginTop: '4px'}}>
                 <button type="button" className="ghost" onClick={onClose}>
-                  انصراف
+                  مخفی کردن
                 </button>
                 <button
                   type="button"
@@ -418,11 +452,14 @@ export function MultiChapterQueueModal({
                 >
                   {stage === 'export'
                     ? (exportingZip ? 'در حال ساخت ZIP…' : `دانلود یک‌جای ZIP (${selectedIds.length} چپتر)`)
-                    : (loading ? 'در حال شروع…' : `شروع عملیات گروهی (${selectedIds.length})`)}
+                    : (loading
+                        ? 'در حال ثبت…'
+                        : hasActiveJob
+                          ? `افزودن به صف (${selectedIds.length})`
+                          : `شروع عملیات گروهی (${selectedIds.length})`)}
                 </button>
               </div>
             </>
-          )}
         </div>
       </div>
     </Overlay>

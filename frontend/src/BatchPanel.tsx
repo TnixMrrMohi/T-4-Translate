@@ -908,6 +908,7 @@ export function BatchPanel({
   activeProjectId,
   onActiveProjectChange,
   onActiveContextChange,
+  onBackgroundJobsChanged,
   initialFiles,
   onClearInitialFiles,
 }: {
@@ -921,6 +922,7 @@ export function BatchPanel({
   activeProjectId?: string | null;
   onActiveProjectChange?: (projectId: string) => void;
   onActiveContextChange?: (context: {projectName: string; chapterLabel: string | null} | null) => void;
+  onBackgroundJobsChanged?: () => void;
   initialFiles?: File[];
   onClearInitialFiles?: () => void;
 }) {
@@ -1032,6 +1034,7 @@ export function BatchPanel({
     cleanReviewed?: boolean;
     renderDone?: boolean;
     zipDone?: boolean;
+    markedDone?: boolean;
     faCount?: number;
     step?: number;
   }>>([]);
@@ -1146,12 +1149,16 @@ export function BatchPanel({
     }
     setChapterDeleteMode(false);
     setSelectedDeleteChapterIds(new Set());
+    setChapterMarkDoneMode(false);
+    setSelectedMarkDoneChapterIds(new Set());
   }, [activeProjectId]);
 
   useEffect(() => {
     if (prepStep !== 3) {
       setChapterDeleteMode(false);
       setSelectedDeleteChapterIds(new Set());
+      setChapterMarkDoneMode(false);
+      setSelectedMarkDoneChapterIds(new Set());
     }
   }, [prepStep]);
 
@@ -1199,6 +1206,49 @@ export function BatchPanel({
       showToast(err instanceof Error ? err.message : 'حذف چپترها انجام نشد');
     } finally {
       setDeletingChapters(false);
+    }
+  };
+
+  const handleMarkDoneSelectedChapters = async () => {
+    if (!activeProjectId || selectedMarkDoneChapterIds.size === 0) return;
+    const targets = chapters.filter(ch => selectedMarkDoneChapterIds.has(ch.id));
+    if (targets.length === 0) return;
+    setMarkingDoneChapters(true);
+    let updated = 0;
+    try {
+      for (const ch of targets) {
+        const res = await fetch(`/api/projects/${activeProjectId}/chapters/${ch.id}/save-state`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            markedDone: true,
+            zipDone: true,
+            cleanDone: true,
+            cleanReviewed: true,
+            renderDone: true,
+            step: 4,
+          }),
+        });
+        if (res.ok) updated += 1;
+      }
+      if (updated === 0) throw new Error('ثبت وضعیت انجام‌شده ناموفق بود');
+      const listRes = await fetch(`/api/projects/${activeProjectId}/chapters`);
+      if (listRes.ok) {
+        const list = await listRes.json();
+        if (Array.isArray(list)) setChapters(list);
+      }
+      await fetchProjectList();
+      setChapterMarkDoneMode(false);
+      setSelectedMarkDoneChapterIds(new Set());
+      showToast(
+        updated === 1
+          ? `${chapterLabel(targets[0])} به عنوان انجام‌شده ثبت شد ✓`
+          : `${updated} چپتر به عنوان انجام‌شده ثبت شد ✓`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ثبت وضعیت انجام‌شده ناموفق بود');
+    } finally {
+      setMarkingDoneChapters(false);
     }
   };
 
@@ -1281,6 +1331,9 @@ export function BatchPanel({
   const [chapterDeleteMode, setChapterDeleteMode] = useState(false);
   const [selectedDeleteChapterIds, setSelectedDeleteChapterIds] = useState<Set<string>>(() => new Set());
   const [deletingChapters, setDeletingChapters] = useState(false);
+  const [chapterMarkDoneMode, setChapterMarkDoneMode] = useState(false);
+  const [selectedMarkDoneChapterIds, setSelectedMarkDoneChapterIds] = useState<Set<string>>(() => new Set());
+  const [markingDoneChapters, setMarkingDoneChapters] = useState(false);
   const [syncScroll, setSyncScroll] = useState(true);
   const imageScrollRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -3472,55 +3525,26 @@ export function BatchPanel({
                             setWizardSingleChapter(mapped.number);
                           }
                         }
-                        setWizardStatus(`شناسایی ${mapData.chaptersCount} چپتر. در حال آماده‌سازی دانلود…`);
+                        setWizardStatus(`شناسایی ${mapData.chaptersCount} چپتر. در حال شروع دانلود در پس‌زمینه…`);
 
-                        // پولینگ وضعیت دانلود برای نمایش لحظه‌ای: Chapter X: عکس Y از Z
-                        let pollTimer: number | null = window.setInterval(async () => {
-                          try {
-                            const stRes = await fetch('/api/crawler/status');
-                            if (stRes.ok) {
-                              const st = await stRes.json();
-                              const pr = st?.progress;
-                              if (pr && pr.stage === 'downloading') {
-                                const title = pr.chapterTitle || 'Chapter';
-                                const imgCur = pr.imageCurrent ?? 1;
-                                const imgTot = pr.imageTotal ?? 1;
-                                setWizardStatus(`${title}: عکس ${imgCur} از ${imgTot}`);
-                              }
-                            }
-                          } catch {}
-                        }, 250);
-
-                        let dlRes: Response;
-                        try {
-                          dlRes = await fetch('/api/crawler/download', {
-                            method: 'POST',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                              series_name: activeProjectMeta.name,
-                              mode: singleMode ? 'range' : wizardCrawlerMode,
-                              range_from: singleMode ? singleNumber : wizardRangeFrom,
-                              range_to: singleMode ? singleNumber : wizardRangeTo,
-                            }),
-                          });
-                        } finally {
-                          if (pollTimer !== null) {
-                            clearInterval(pollTimer);
-                            pollTimer = null;
-                          }
-                        }
+                        const dlRes = await fetch('/api/crawler/download', {
+                          method: 'POST',
+                          headers: {'Content-Type': 'application/json'},
+                          body: JSON.stringify({
+                            series_name: activeProjectMeta.name,
+                            project_id: activeProjectMeta.id,
+                            mode: singleMode ? 'range' : wizardCrawlerMode,
+                            range_from: singleMode ? singleNumber : wizardRangeFrom,
+                            range_to: singleMode ? singleNumber : wizardRangeTo,
+                          }),
+                        });
                         if (!dlRes.ok) {
                           const err = await dlRes.json().catch(() => ({}));
-                          throw new Error(err.detail || 'خطا در دانلود چپترها');
+                          throw new Error(err.detail || 'خطا در شروع دانلود چپترها');
                         }
-                        // پس از دانلود، سینک را صدا می‌زنیم
-                        const syncRes = await fetch(`/api/projects/${activeProjectMeta.id}/sync`, {method: 'POST'});
-                        if (syncRes.ok) {
-                          const syncData = await syncRes.json();
-                          if (syncData.chapters) setChapters(syncData.chapters);
-                        }
+                        onBackgroundJobsChanged?.();
                         setWizardStatus('');
-                        showToast('دانلود چپترها با موفقیت انجام شد ✓');
+                        showToast('دانلود در پس‌زمینه آغاز شد ✓ — می‌توانید از بخش «کارها» در بالای صفحه دنبال کنید.');
                       } catch (err) {
                         setWizardStatus('');
                         showToast(err instanceof Error ? err.message : 'خطا در دانلود چپترها');
@@ -3895,7 +3919,7 @@ export function BatchPanel({
         )}
 
         {prepStep === 3 && (() => {
-          const incompleteChapters = chapters.filter(ch => !ch.zipDone);
+          const incompleteChapters = chapters.filter(ch => !ch.zipDone && !ch.markedDone);
           const visibleChapters = showAllStage3Chapters ? chapters : incompleteChapters;
           return (
           <div className="batch-wizard-step-container">
@@ -3922,7 +3946,7 @@ export function BatchPanel({
                     </button>
                   </div>
                 )}
-                {!chapterDeleteMode ? (
+                {!chapterDeleteMode && !chapterMarkDoneMode ? (
                   <>
                     <button
                       type="button"
@@ -3950,6 +3974,18 @@ export function BatchPanel({
                     <button
                       type="button"
                       className="batch-btn-compact ghost"
+                      disabled={!activeProjectId || incompleteChapters.length === 0}
+                      style={{color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.35)'}}
+                      onClick={() => {
+                        setChapterMarkDoneMode(true);
+                        setSelectedMarkDoneChapterIds(new Set());
+                      }}
+                    >
+                      ✓ انجام‌شده
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
                       disabled={!activeProjectId || visibleChapters.length === 0}
                       style={{color: '#f87171', borderColor: 'rgba(248, 113, 113, 0.35)'}}
                       onClick={() => {
@@ -3958,6 +3994,31 @@ export function BatchPanel({
                       }}
                     >
                       🗑️ پاک کردن
+                    </button>
+                  </>
+                ) : chapterMarkDoneMode ? (
+                  <>
+                    <button
+                      type="button"
+                      className="batch-btn-compact"
+                      disabled={markingDoneChapters || selectedMarkDoneChapterIds.size === 0}
+                      style={{background: '#10b981', color: '#fff'}}
+                      onClick={() => void handleMarkDoneSelectedChapters()}
+                    >
+                      {markingDoneChapters
+                        ? 'در حال ثبت…'
+                        : `تأیید انجام‌شده (${selectedMarkDoneChapterIds.size})`}
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-btn-compact ghost"
+                      disabled={markingDoneChapters}
+                      onClick={() => {
+                        setChapterMarkDoneMode(false);
+                        setSelectedMarkDoneChapterIds(new Set());
+                      }}
+                    >
+                      انصراف
                     </button>
                   </>
                 ) : (
@@ -4009,13 +4070,15 @@ export function BatchPanel({
                 {visibleChapters.map(ch => {
                   const isActive = ch.id === activeChapterId;
                   const isSelectedForDelete = chapterDeleteMode && selectedDeleteChapterIds.has(ch.id);
+                  const isSelectedForMarkDone = chapterMarkDoneMode && selectedMarkDoneChapterIds.has(ch.id);
                   const totalImgs = ch.totalPages || ch.enCount || 0;
                   const doneImgs = ch.donePages || ch.faCount || 0;
-                  const s4 = Boolean(ch.hasExtracted || (totalImgs > 0 && (ch.step ?? 1) >= 2));
-                  const s5 = Boolean(ch.hasTranslated || (ch.step ?? 1) >= 3);
-                  const s6 = Boolean(ch.cleanDone || (totalImgs > 0 && doneImgs >= totalImgs && (ch.step ?? 1) >= 3));
-                  const s6m = Boolean(ch.cleanReviewed);
-                  const s7 = Boolean(ch.zipDone);
+                  const markedDone = Boolean(ch.markedDone);
+                  const s4 = markedDone || Boolean(ch.hasExtracted || (totalImgs > 0 && (ch.step ?? 1) >= 2));
+                  const s5 = markedDone || Boolean(ch.hasTranslated || (ch.step ?? 1) >= 3);
+                  const s6 = markedDone || Boolean(ch.cleanDone || (totalImgs > 0 && doneImgs >= totalImgs && (ch.step ?? 1) >= 3));
+                  const s6m = markedDone || Boolean(ch.cleanReviewed);
+                  const s7 = markedDone || Boolean(ch.zipDone);
                   const stages: Array<{label: string; title: string; done: boolean}> = [
                     {label: '۴', title: 'مرحله ۴: استخراج متن', done: s4},
                     {label: '۵', title: 'مرحله ۵: ترجمهٔ فارسی', done: s5},
@@ -4028,15 +4091,26 @@ export function BatchPanel({
                   return (
                     <div
                       key={ch.id}
-                      className={`batch-chapter-card-btn ${isActive && !chapterDeleteMode ? 'is-active' : ''}`}
+                      className={`batch-chapter-card-btn ${isActive && !chapterDeleteMode && !chapterMarkDoneMode ? 'is-active' : ''}`}
                       style={
                         isSelectedForDelete
                           ? {borderColor: '#f87171', background: 'rgba(239, 68, 68, 0.14)'}
-                          : undefined
+                          : isSelectedForMarkDone
+                            ? {borderColor: '#34d399', background: 'rgba(16, 185, 129, 0.16)'}
+                            : undefined
                       }
                       onClick={() => {
                         if (chapterDeleteMode) {
                           setSelectedDeleteChapterIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(ch.id)) next.delete(ch.id);
+                            else next.add(ch.id);
+                            return next;
+                          });
+                          return;
+                        }
+                        if (chapterMarkDoneMode) {
+                          setSelectedMarkDoneChapterIds(prev => {
                             const next = new Set(prev);
                             if (next.has(ch.id)) next.delete(ch.id);
                             else next.add(ch.id);
@@ -5016,6 +5090,7 @@ export function BatchPanel({
           projectId={activeProjectId}
           onClose={() => setQueueModalOpen(false)}
           onRunningChange={running => setQueueRunning(running)}
+          onJobsChanged={onBackgroundJobsChanged}
           onChaptersUpdated={() => {
             void fetch(`/api/projects/${activeProjectId}/chapters`)
               .then(r => (r.ok ? r.json() : null))
