@@ -243,12 +243,19 @@ def _stop(pool):
         if process.is_alive(): process.kill();process.join(timeout=2)
 
 
+_UI_PROCESS_PREFIXES = ("msedgewebview2", "msedge", "webview2")
+
+
 def tree_rss_mb() -> float:
     import psutil
     parent=psutil.Process()
     total=parent.memory_info().rss
     for child in parent.children(recursive=True):
-        try: total+=child.memory_info().rss
+        try:
+            cname = (child.name() or "").lower()
+            if cname.startswith(_UI_PROCESS_PREFIXES):
+                continue
+            total+=child.memory_info().rss
         except psutil.Error: pass
     return total/1048576
 

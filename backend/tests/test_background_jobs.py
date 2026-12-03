@@ -209,3 +209,35 @@ def test_global_batch_queue_continues_after_job_failure(tmp_path: Path):
         assert jobs[j2["jobId"]]["completedIds"] == [ch_ids[0]]
 
     asyncio.run(_run())
+
+
+def test_tree_rss_mb_excludes_webview2_children(monkeypatch):
+    import psutil
+    from types import SimpleNamespace
+    from app import execution
+
+    class FakeProc:
+        def __init__(self, name: str, rss_mb: int, kids=None):
+            self._name = name
+            self._rss = rss_mb * 1048576
+            self._kids = kids or []
+
+        def name(self):
+            return self._name
+
+        def memory_info(self):
+            return SimpleNamespace(rss=self._rss)
+
+        def children(self, recursive=False):
+            return self._kids
+
+    fake_parent = FakeProc(
+        "T4Translate.exe",
+        470,
+        kids=[
+            FakeProc("msedgewebview2.exe", 900),
+            FakeProc("python.exe", 120),
+        ],
+    )
+    monkeypatch.setattr(psutil, "Process", lambda: fake_parent)
+    assert round(execution.tree_rss_mb(), 1) == 590.0
