@@ -1883,13 +1883,28 @@ export function BatchPanel({
       ? item.prepStep < prepStep
       : item.prepStep < 4 || stepNumber < batchStep;
     const isAvailable = prepStep < 4 ? item.prepStep <= prepStep : stepNumber <= maxBatchStep;
+    const canGoStage3FromWorkspace = prepStep === 4 && item.prepStep === 3 && Boolean(activeProjectId);
     return {
       item,
       stepNumber,
       state: isCurrent ? 'current' : isDone ? 'done' : isAvailable ? 'available' : 'locked',
-      canGo: stepNumber > 0 && isAvailable && busy === null,
+      canGo: busy === null && (stepNumber > 0 ? isAvailable : canGoStage3FromWorkspace),
     };
   });
+
+  const handleProjectStepClick = (row: (typeof projectStepRows)[number]) => {
+    if (!row.canGo) return;
+    if (row.stepNumber === 0) {
+      setPrepStep(row.item.prepStep as 1 | 2 | 3 | 4);
+      return;
+    }
+    if (row.item.stepNum === 4 && folderFiles.length === 0 && pages.length === 0) {
+      showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
+      return;
+    }
+    setPrepStep(4);
+    setBatchStep(row.stepNumber);
+  };
   const failedPages = pages.filter(p => p.state === 'failed');
   const needsTranslation = pages.some(p => !isPlainPage(p));
   /** نتیجهٔ استخراج قبلی همین چپتر روی دیسک هست (صفحه با متن و کادر ذخیره‌شده). */
@@ -3017,13 +3032,7 @@ export function BatchPanel({
                 <button
                   type="button"
                   className={`step-item is-${row.state}`}
-                  onClick={() => {
-                    if (row.item.stepNum === 4 && folderFiles.length === 0 && pages.length === 0) {
-                      showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
-                      return;
-                    }
-                    setBatchStep(row.stepNumber);
-                  }}
+                  onClick={() => handleProjectStepClick(row)}
                   disabled={!row.canGo}
                   aria-current={row.state === 'current' ? 'step' : undefined}
                   title={row.state === 'locked' ? 'برای باز شدن این مرحله، مرحلهٔ قبل را کامل کنید' : row.item.title}
@@ -3061,13 +3070,7 @@ export function BatchPanel({
                 className={`compact-step-pill ${row.state === 'current' ? 'is-current' : row.state === 'done' ? 'is-done' : ''}`}
                 disabled={!row.canGo}
                 style={{cursor: row.canGo ? 'pointer' : 'not-allowed', opacity: row.canGo ? 1 : 0.5}}
-                onClick={() => {
-                  if (row.item.stepNum === 4 && folderFiles.length === 0 && pages.length === 0) {
-                    showToast('این چپتر هیچ تصویری ندارد؛ چپتری با تصویر انتخاب کنید.');
-                    return;
-                  }
-                  setBatchStep(row.stepNumber);
-                }}
+                onClick={() => handleProjectStepClick(row)}
                 title={row.state === 'locked' ? 'برای باز شدن این مرحله، مرحلهٔ قبل را کامل کنید' : row.item.title}
               >
                 {row.item.stepNum}. {row.item.title}

@@ -774,9 +774,10 @@ describe('ورود به مرحلهٔ ۴', () => {
       fireEvent.click(screen.getByRole('button', {name: /نمایش مراحل/}));
     }
     const sidebar = screen.getByRole('complementary', {name: 'مراحل پردازش دسته‌ای'});
-    for (const name of [/انتخاب پروژه$/, /افزودن یا دانلود چپتر$/, /انتخاب چپتر$/]) {
+    for (const name of [/انتخاب پروژه$/, /افزودن یا دانلود چپتر$/]) {
       expect(within(sidebar).getByRole('button', {name})).toBeDisabled();
     }
+    expect(within(sidebar).getByRole('button', {name: /انتخاب چپتر$/})).toBeEnabled();
     // در محیط پردازش، آمار تکراری ستون حذف شده و راهنمای کد مرحله‌ها نمایش داده می‌شود.
     expect(screen.queryByLabelText('خلاصه وضعیت فصل')).toBeNull();
     expect(screen.getByText('راهنمای کد مرحله‌ها')).toBeInTheDocument();
@@ -1073,5 +1074,20 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
 
     await waitFor(() => expect(markedIds).toEqual(['chap_01']));
     await waitFor(() => expect(screen.queryByText('چپتر ۱')).toBeNull());
+  });
+
+  it('از مراحل ۴ تا ۷ می‌توان مستقیماً روی مرحله ۳ (انتخاب چپتر) در نوار مراحل کلیک کرد', async () => {
+    mockProjectApi([{page: 1, name: '001.png', jobId: 'j1', revision: 'r1', text: '[1] Hello', state: 'extracted'}]);
+    render(<WizardHarness onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
+    fireEvent.click(await screen.findByText('چپتر ۱'));
+
+    // در مرحله ۴ یا ۵ هستیم
+    expect(await screen.findByRole('button', {name: /3\. انتخاب چپتر/})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', {name: /3\. انتخاب چپتر/}));
+
+    expect(await screen.findByRole('heading', {name: /مرحله ۳: انتخاب چپتر/})).toBeInTheDocument();
   });
 });
