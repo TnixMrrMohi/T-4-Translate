@@ -21,9 +21,23 @@ def _base() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _ensure_stdio() -> None:
+    """در حالت --windowed ویندوز، stdout/stderr ممکن است None باشند؛ به devnull وصل می‌شوند تا uvicorn/tqdm کرش نکنند."""
+    for attr in ("stdout", "stderr"):
+        if getattr(sys, attr, None) is None:
+            try:
+                setattr(sys, attr, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+
+
 def _log(message: str) -> None:
     # پیام‌ها انگلیسی‌اند تا در کنسول ویندوز (cp1252) به‌هم نریزند.
-    print(message, flush=True)
+    if sys.stdout is not None:
+        try:
+            print(message, flush=True)
+        except Exception:
+            pass
     try:
         from app import diagnostics
         diagnostics.log_event("desktop.message", message=message)
@@ -178,6 +192,7 @@ _apply_state: dict = {"script": None}
 
 
 def main():
+    _ensure_stdio()
     base = _base()
     os.environ["T4_DESKTOP"] = "1"
     os.environ["T4_WEB_DIR"] = str(base / "web")

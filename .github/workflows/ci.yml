@@ -130,7 +130,7 @@ jobs:
       # (frontend/public/fonts شامل وزیرمتن و بستهٔ persian-pack است).
       - name: Build Windows desktop application
         run: >-
-          python -m PyInstaller --noconfirm --clean --onedir --console
+          python -m PyInstaller --noconfirm --clean --onedir --windowed
           --name T4Translate --paths backend
           --add-data "frontend/dist;web"
           --add-data "frontend/public/fonts;frontend/public/fonts"
