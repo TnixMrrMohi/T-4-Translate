@@ -1320,6 +1320,7 @@ export function App() {
   const [batchResetSignal, setBatchResetSignal] = useState(0);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchHasWork, setBatchHasWork] = useState(false);
+  const [batchContext, setBatchContext] = useState<{projectName: string; chapterLabel: string | null} | null>(null);
   const layoutRenderTimer = useRef<number | null>(null);
   const [sourceVersion, setSourceVersion] = useState(0);
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -2381,7 +2382,21 @@ export function App() {
           <SystemPanel buttonLabel="تنظیمات" disabled={batchOpen ? batchBusy : (busy || loadingData)} />
         </div>
         <span className="brand" dir="ltr">T-4 TRANSLATE</span>
-        <span className="status" role="status">{status}</span>
+        <div className="status-wrap">
+          <span className="status" role="status">{status}</span>
+          {batchOpen && batchContext?.projectName && (
+            <div className="header-context" title={batchContext.projectName}>
+              <span className="header-context-project">
+                {batchContext.projectName.trim().length > 12
+                  ? `${batchContext.projectName.trim().slice(0, 12).trimEnd()}...`
+                  : batchContext.projectName.trim()}
+              </span>
+              {batchContext.chapterLabel && (
+                <span className="header-context-chapter">{batchContext.chapterLabel}</span>
+              )}
+            </div>
+          )}
+        </div>
       </header>
 
       {batchSeen && (
@@ -2394,6 +2409,7 @@ export function App() {
           onHasWorkChange={setBatchHasWork}
           activeProjectId={activeProjectId}
           onActiveProjectChange={handleSelectProject}
+          onActiveContextChange={setBatchContext}
           initialFiles={initialBatchFiles}
           onClearInitialFiles={() => setInitialBatchFiles([])}
         />

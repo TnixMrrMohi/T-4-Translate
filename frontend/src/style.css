@@ -75,7 +75,11 @@
 /* --- جادوگر مرحله‌به‌مرحله --- */
 .app-header{position:relative;padding:14px 20px;border-bottom:1px solid #ffffff20;display:flex;justify-content:center;align-items:center;gap:10px}
 .app-header .brand{font-size:18px;letter-spacing:.1em;color:#fff;font-weight:800}
-.app-header .status{position:absolute;right:20px;font-size:13px;color:#eef9f4}
+.app-header .status-wrap{position:absolute;right:20px;display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:right;line-height:1.2}
+.app-header .status{position:static;right:auto;font-size:13px;color:#eef9f4}
+.app-header .header-context{display:flex;flex-direction:column;align-items:flex-start;gap:0;line-height:1.15;max-width:130px}
+.app-header .header-context-project{font-size:9.5px;color:#8ad6c6;opacity:.92;white-space:nowrap}
+.app-header .header-context-chapter{font-size:9px;color:#a7b8c4;opacity:.85;white-space:nowrap}
 .app-header .reset{position:absolute;left:20px;padding:6px 14px;font-size:12px;background:#1b2a2a;color:#9bf3cc;border:1px solid #00ffcc55;border-radius:8px;transition:all .15s ease}
 /* دکمه‌های گوشهٔ چپ هدر: ریست و «تنظیمات و مدل‌ها» کنار هم */
 .app-header .header-tools{position:absolute;left:20px;display:flex;gap:8px;align-items:center}
@@ -196,7 +200,7 @@
 @media(max-width:720px){
   .wizard-steps li{flex:1 1 44%}
   .step-item .step-title{font-size:12px}
-  .app-header .status{display:none}
+  .app-header .status-wrap{display:none}
 }
 
 /* --- مقایسهٔ ورودی و خروجی (مرحلهٔ ۶) --- */

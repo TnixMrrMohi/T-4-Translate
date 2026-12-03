@@ -907,6 +907,7 @@ export function BatchPanel({
   onHasWorkChange,
   activeProjectId,
   onActiveProjectChange,
+  onActiveContextChange,
   initialFiles,
   onClearInitialFiles,
 }: {
@@ -919,6 +920,7 @@ export function BatchPanel({
   onHasWorkChange?: (hasWork: boolean) => void;
   activeProjectId?: string | null;
   onActiveProjectChange?: (projectId: string) => void;
+  onActiveContextChange?: (context: {projectName: string; chapterLabel: string | null} | null) => void;
   initialFiles?: File[];
   onClearInitialFiles?: () => void;
 }) {
@@ -1143,6 +1145,18 @@ export function BatchPanel({
       setPrepStep(1);
     }
   }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!onActiveContextChange) return;
+    if (!activeProjectId || prepStep < 2 || !activeProjectMeta?.name) {
+      onActiveContextChange(null);
+      return;
+    }
+    onActiveContextChange({
+      projectName: activeProjectMeta.name,
+      chapterLabel: activeChapter ? chapterLabel(activeChapter) : null,
+    });
+  }, [activeProjectId, prepStep, activeProjectMeta?.name, activeChapter, onActiveContextChange]);
 
   const handleDeleteChapter = async (ch: {id: string; name?: string; chapterNumber?: number}) => {
     if (!activeProjectId) return;
