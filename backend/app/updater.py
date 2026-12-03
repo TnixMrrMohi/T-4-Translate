@@ -876,22 +876,31 @@ def apply_script_text(plan: dict, restart_exe: str) -> str:
             f'"{backup}\\{relative}" >nul')
     backup_block = "\n".join(backup_lines)
     if os.name == "nt":
+        pending_win = str(pending_path()).replace("/", "\\")
+        req_win = str(updates_dir() / APPLY_REQUEST).replace("/", "\\")
+        attempt_win = str(updates_dir() / "apply-attempted").replace("/", "\\")
         # توضیح داخل فایل‌بچ انگلیسی است: cmd.exe آن را با code page سیستم می‌خواند
         # و متن فارسی در این فایل ممکن است به هم بریزد.
         return f"""@echo off
 rem T-4 Translate - apply the downloaded update after the app exits
 setlocal
+set /a tries=0
 :wait_app_exit
 tasklist /fi "imagename eq T4Translate.exe" 2>nul | find /i "T4Translate.exe" >nul
 if not errorlevel 1 (
+    set /a tries+=1
+    if %tries% GEQ 30 goto do_copy
     ping 127.0.0.1 -n 2 >nul
     goto wait_app_exit
 )
+:do_copy
 ping 127.0.0.1 -n 2 >nul
 {backup_block}
-robocopy "{staging}" "{install}" /E /NFL /NDL /NJH /NJS /R:30 /W:2 >nul
+robocopy "{staging}" "{install}" /E /NFL /NDL /NJH /NJS /R:10 /W:2 >nul
 {removals}
-del /f /q "{plan['staging'].replace('/', chr(92))}\\..\\pending.json" 2>nul
+del /f /q "{pending_win}" 2>nul
+del /f /q "{req_win}" 2>nul
+del /f /q "{attempt_win}" 2>nul
 start "" "{restart_exe.replace('/', chr(92))}"
 endlocal
 """
@@ -929,7 +938,7 @@ def request_apply() -> dict:
     script = updates_dir() / script_name
     text = apply_script_text(plan, str(exe))
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text(text, encoding="utf-8", newline="\n")
+    script.write_text(text, encoding="utf-8", newline="\r\n" if os.name == "nt" else "\n")
     if os.name != "nt":
         os.chmod(script, 0o755)
     payload = {

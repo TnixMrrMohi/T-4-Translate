@@ -121,17 +121,31 @@ def _apply_ready_update_on_start() -> bool:
         return False
     if not pending:
         return False
-    if not updater.is_newer(str(pending.get("version") or ""), updater.current_version()):
+    pending_ver = str(pending.get("version") or "")
+    if not updater.is_newer(pending_ver, updater.current_version()):
         # آپدیت کهنه (نسخهٔ فعلی دیگر تازه‌تر است) دور ریخته می‌شود.
         updater.reset()
         return False
+    attempt_file = updater.updates_dir() / "apply-attempted"
+    if attempt_file.is_file():
+        # جلوگیری از حلقهٔ بی‌پایان: یک‌بار تلاش برای اعمال همین نسخه انجام شده ولی نسخه تغییر نکرده است.
+        _log(f"[T4] update {pending_ver} was already attempted; resetting to avoid loop")
+        try:
+            attempt_file.unlink()
+        except OSError:
+            pass
+        updater.reset()
+        return False
     try:
+        attempt_file.parent.mkdir(parents=True, exist_ok=True)
+        attempt_file.write_text(pending_ver, encoding="utf-8")
         request = updater.request_apply()
+        updater.take_apply_request()
         updater.run_apply_script(str(request["script"]))
     except Exception as exc:
         _log(f"[T4] could not apply the staged update ({exc})")
         return False
-    _log(f"[T4] update {pending.get('version')} is being applied; restarting")
+    _log(f"[T4] update {pending_ver} is being applied; restarting")
     return True
 
 
