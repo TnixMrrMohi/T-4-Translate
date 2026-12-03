@@ -881,22 +881,14 @@ def apply_script_text(plan: dict, restart_exe: str) -> str:
         attempt_win = str(updates_dir() / "apply-attempted").replace("/", "\\")
         # توضیح داخل فایل‌بچ انگلیسی است: cmd.exe آن را با code page سیستم می‌خواند
         # و متن فارسی در این فایل ممکن است به هم بریزد.
+        # از tasklist | find استفاده نمی‌کنیم چون در فرایندهای جداشدهٔ ویندوز ممکن است find.exe قفل شود؛
+        # robocopy خودش با /R:15 /W:1 تا آزادشدن فایل‌های در حال اجرا صبر می‌کند.
         return f"""@echo off
 rem T-4 Translate - apply the downloaded update after the app exits
 setlocal
-set /a tries=0
-:wait_app_exit
-tasklist /fi "imagename eq T4Translate.exe" 2>nul | find /i "T4Translate.exe" >nul
-if not errorlevel 1 (
-    set /a tries+=1
-    if %tries% GEQ 30 goto do_copy
-    ping 127.0.0.1 -n 2 >nul
-    goto wait_app_exit
-)
-:do_copy
-ping 127.0.0.1 -n 2 >nul
+ping 127.0.0.1 -n 3 >nul
 {backup_block}
-robocopy "{staging}" "{install}" /E /NFL /NDL /NJH /NJS /R:10 /W:2 >nul
+robocopy "{staging}" "{install}" /E /NFL /NDL /NJH /NJS /R:15 /W:1 >nul
 {removals}
 del /f /q "{pending_win}" 2>nul
 del /f /q "{req_win}" 2>nul
@@ -971,9 +963,9 @@ def run_apply_script(script: str) -> None:
     """اجرای اسکریپت اعمال به‌صورت جدا از این فرایند (پس از بسته‌شدن برنامه)."""
     target = str(script)
     if os.name == "nt":
-        # DETACHED_PROCESS: اسکریپت به کنسولِ در حال بسته‌شدن وابسته نماند، وگرنه
-        # با خروج برنامه کشته می‌شود و آپدیت نیمه‌کاره می‌ماند.
-        flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+        # CREATE_NO_WINDOW + CREATE_NEW_PROCESS_GROUP: اسکریپت بدون پنجرهٔ مزاحم و مستقل
+        # از فرایند در حال خروج اجرا می‌شود تا با بسته‌شدن برنامه کشته یا قفل نشود.
+        flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
                  | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         subprocess.Popen(["cmd", "/c", target], close_fds=True, creationflags=flags,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
