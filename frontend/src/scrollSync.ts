@@ -1,6 +1,7 @@
 import {toEnglishDigits} from './BatchPanel';
 
-const HEADER_REGEX = /^===\s*([0-9۰-۹٠-٩]+)(?:\s*\|\s*.+?)?\s*===/;
+const HEADER_REGEX =
+  /^(?:[\s\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff\\*`]+)?===\s*(?:(?:صفحه|page)\s*)?([0-9۰-۹٠-٩]+)(?:\s*\|\s*.+?)?\s*===/i;
 
 /**
  * خطوط متن را پیمایش کرده و شماره خط شروع هر صفحه را مشخص می‌کند.
@@ -19,6 +20,36 @@ export function findPageLineOffsets(text: string): Map<number, number> {
     }
   }
   return result;
+}
+
+/**
+ * اگر صفحهٔ هدف مستقیماً در نگاشت خطوط نباشد (مثلاً صفحهٔ بدون متن یا حذف‌شده توسط هوش مصنوعی)،
+ * نزدیک‌ترین صفحهٔ قبلی (و در نبود آن، اولین صفحهٔ بعدی) را برمی‌گرداند.
+ */
+export function findNearestLineForPage(
+  pageLineMap: Map<number, number>,
+  targetPage: number
+): number | null {
+  if (pageLineMap.size === 0) return null;
+  const exact = pageLineMap.get(targetPage);
+  if (typeof exact === 'number') return exact;
+
+  let bestPrevPage = -Infinity;
+  let bestPrevLine: number | null = null;
+  let bestNextPage = Infinity;
+  let bestNextLine: number | null = null;
+
+  for (const [page, line] of pageLineMap.entries()) {
+    if (page < targetPage && page > bestPrevPage) {
+      bestPrevPage = page;
+      bestPrevLine = line;
+    } else if (page > targetPage && page < bestNextPage) {
+      bestNextPage = page;
+      bestNextLine = line;
+    }
+  }
+
+  return bestPrevLine ?? bestNextLine;
 }
 
 /**
@@ -100,4 +131,125 @@ export function findActivePageFromImageScroll(
   }
 
   return itemOffsets[0].page;
+}
+
+interface MirrorCacheEntry {
+  text: string;
+  width: number;
+  font: string;
+  lineOffsets: Map<number, number>;
+}
+
+const mirrorCache = new WeakMap<HTMLTextAreaElement, MirrorCacheEntry>();
+
+/**
+ * موقعیت دقیق scrollTop یک خط مشخص را در `<textarea>` (با در نظر گرفتن شکست خودکار خطوط و جهت RTL/LTR)
+ * محاسبه می‌کند و نتیجه را برای همان متن و عرض کش می‌کند.
+ */
+export function getTextareaLineScrollTop(
+  textarea: HTMLTextAreaElement,
+  text: string,
+  lineIndex: number,
+  totalLines: number,
+  targetLines?: Iterable<number>
+): number {
+  const {scrollHeight, clientHeight, clientWidth} = textarea;
+  if (totalLines <= 1 || scrollHeight <= clientHeight) return 0;
+
+  if (typeof document === 'undefined' || clientWidth <= 0) {
+    return estimateScrollTopForLine(lineIndex, totalLines, scrollHeight, clientHeight);
+  }
+
+  const style = window.getComputedStyle(textarea);
+  const fontKey = `${style.font}|${style.lineHeight}|${style.direction}`;
+  let cached = mirrorCache.get(textarea);
+
+  if (
+    !cached ||
+    cached.text !== text ||
+    cached.width !== clientWidth ||
+    cached.font !== fontKey ||
+    !cached.lineOffsets.has(lineIndex)
+  ) {
+    const lineSet = new Set<number>(targetLines ?? []);
+    lineSet.add(lineIndex);
+
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('aria-hidden', 'true');
+    wrapper.style.position = 'fixed';
+    wrapper.style.top = '-99999px';
+    wrapper.style.left = '-99999px';
+    wrapper.style.visibility = 'hidden';
+    wrapper.style.pointerEvents = 'none';
+
+    const mirror = document.createElement('div');
+    mirror.style.position = 'relative';
+    mirror.style.boxSizing = 'border-box';
+    mirror.style.width = `${clientWidth}px`;
+    mirror.style.paddingTop = style.paddingTop;
+    mirror.style.paddingRight = style.paddingRight;
+    mirror.style.paddingBottom = style.paddingBottom;
+    mirror.style.paddingLeft = style.paddingLeft;
+    mirror.style.fontFamily = style.fontFamily;
+    mirror.style.fontSize = style.fontSize;
+    mirror.style.fontWeight = style.fontWeight;
+    mirror.style.fontStyle = style.fontStyle;
+    mirror.style.letterSpacing = style.letterSpacing;
+    mirror.style.lineHeight = style.lineHeight;
+    mirror.style.wordSpacing = style.wordSpacing;
+    mirror.style.textIndent = style.textIndent;
+    mirror.style.textTransform = style.textTransform;
+    mirror.style.direction = style.direction;
+    mirror.style.textAlign = style.textAlign;
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.overflowWrap = 'break-word';
+    mirror.style.wordWrap = 'break-word';
+    mirror.style.tabSize = style.tabSize;
+
+    const lines = text.split(/\r?\n/);
+    const markers = new Map<number, HTMLSpanElement>();
+    const frag = document.createDocumentFragment();
+    let chunk = '';
+
+    for (let i = 0; i < lines.length; i++) {
+      if (lineSet.has(i)) {
+        if (chunk) {
+          frag.appendChild(document.createTextNode(chunk));
+          chunk = '';
+        }
+        const marker = document.createElement('span');
+        marker.style.display = 'inline-block';
+        marker.style.width = '0px';
+        marker.style.height = '0px';
+        frag.appendChild(marker);
+        markers.set(i, marker);
+      }
+      chunk += (i < lines.length - 1 ? `${lines[i]}\n` : lines[i]);
+    }
+    if (chunk) {
+      frag.appendChild(document.createTextNode(chunk));
+    }
+
+    mirror.appendChild(frag);
+    wrapper.appendChild(mirror);
+    document.body.appendChild(wrapper);
+
+    const lineOffsets = new Map<number, number>();
+    for (const [idx, marker] of markers.entries()) {
+      lineOffsets.set(idx, marker.offsetTop);
+    }
+
+    document.body.removeChild(wrapper);
+
+    cached = {text, width: clientWidth, font: fontKey, lineOffsets};
+    mirrorCache.set(textarea, cached);
+  }
+
+  const measuredTop = cached.lineOffsets.get(lineIndex);
+  if (typeof measuredTop !== 'number') {
+    return estimateScrollTopForLine(lineIndex, totalLines, scrollHeight, clientHeight);
+  }
+
+  const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  return Math.min(maxScroll, Math.max(0, Math.round(measuredTop - 12)));
 }

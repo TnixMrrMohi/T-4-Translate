@@ -17,7 +17,8 @@ import {
 } from './promptTemplate';
 import {
   findPageLineOffsets,
-  estimateScrollTopForLine,
+  findNearestLineForPage,
+  getTextareaLineScrollTop,
   findActivePageFromTextScroll,
   findActivePageFromImageScroll,
 } from './scrollSync';
@@ -1245,6 +1246,8 @@ export function BatchPanel({
   const persianTextRef = useRef<HTMLTextAreaElement>(null);
   const englishTextRef = useRef<HTMLTextAreaElement>(null);
   const isSyncingRef = useRef(false);
+  const imageScrollRafRef = useRef<number | null>(null);
+  const pendingPasteSyncRef = useRef(false);
 
   // در مرحلهٔ ۲ به‌صورت هوشمند سایدبار جمع می‌شود تا تمام عرض در اختیار دید دو ستونه قرار گیرد
   useEffect(() => {
@@ -2570,9 +2573,27 @@ export function BatchPanel({
     }, 2500);
   }
 
-  // اسکرول از سمت تصاویر به سمت متن‌ها
-  const handleImageScroll = () => {
-    if (!syncScroll || isSyncingRef.current || !imageScrollRef.current) return;
+  const syncTextareaToPage = useCallback((
+    textarea: HTMLTextAreaElement | null,
+    text: string,
+    activePage: number
+  ) => {
+    if (!textarea || !text) return;
+    const lineMap = findPageLineOffsets(text);
+    const lineIdx = findNearestLineForPage(lineMap, activePage);
+    if (typeof lineIdx !== 'number') return;
+    const totalLines = text.split(/\r?\n/).length;
+    textarea.scrollTop = getTextareaLineScrollTop(
+      textarea,
+      text,
+      lineIdx,
+      totalLines,
+      lineMap.values()
+    );
+  }, []);
+
+  const syncTextareasToCurrentImage = useCallback(() => {
+    if (!syncScroll || !imageScrollRef.current) return;
     const container = imageScrollRef.current;
 
     const itemOffsets: Array<{page: number; top: number; height: number}> = [];
@@ -2590,39 +2611,39 @@ export function BatchPanel({
     const activePage = findActivePageFromImageScroll(container.scrollTop, itemOffsets);
     if (!activePage) return;
 
-    isSyncingRef.current = true;
+    syncTextareaToPage(persianTextRef.current, translated, activePage);
+    syncTextareaToPage(englishTextRef.current, combined, activePage);
+  }, [syncScroll, pages, translated, combined, syncTextareaToPage]);
 
-    if (persianTextRef.current && translated) {
-      const lineMap = findPageLineOffsets(translated);
-      const lineIdx = lineMap.get(activePage);
-      if (typeof lineIdx === 'number') {
-        const totalLines = translated.split(/\r?\n/).length;
-        persianTextRef.current.scrollTop = estimateScrollTopForLine(
-          lineIdx,
-          totalLines,
-          persianTextRef.current.scrollHeight,
-          persianTextRef.current.clientHeight
-        );
+  // همگام‌سازی فوری پس از پیست کردن ترجمهٔ فارسی با تصویر فعال فعلی
+  useEffect(() => {
+    if (!pendingPasteSyncRef.current) return;
+    pendingPasteSyncRef.current = false;
+    if (!syncScroll) return;
+    const raf = window.requestAnimationFrame(() => {
+      syncTextareasToCurrentImage();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [translated, syncScroll, syncTextareasToCurrentImage]);
+
+  useEffect(() => {
+    return () => {
+      if (imageScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(imageScrollRafRef.current);
       }
-    }
+    };
+  }, []);
 
-    if (englishTextRef.current && combined) {
-      const lineMap = findPageLineOffsets(combined);
-      const lineIdx = lineMap.get(activePage);
-      if (typeof lineIdx === 'number') {
-        const totalLines = combined.split(/\r?\n/).length;
-        englishTextRef.current.scrollTop = estimateScrollTopForLine(
-          lineIdx,
-          totalLines,
-          englishTextRef.current.scrollHeight,
-          englishTextRef.current.clientHeight
-        );
-      }
+  // اسکرول از سمت تصاویر به سمت متن‌ها (بدون قفل ۸۰ میلی‌ثانیه‌ای تا آخرین موقعیت اسکرول هرگز از دست نرود)
+  const handleImageScroll = () => {
+    if (!syncScroll || !imageScrollRef.current) return;
+    if (imageScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(imageScrollRafRef.current);
     }
-
-    window.setTimeout(() => {
-      isSyncingRef.current = false;
-    }, 80);
+    imageScrollRafRef.current = window.requestAnimationFrame(() => {
+      imageScrollRafRef.current = null;
+      syncTextareasToCurrentImage();
+    });
   };
 
   // اسکرول از سمت متن‌ها به سمت تصاویر
@@ -2656,19 +2677,7 @@ export function BatchPanel({
 
       const otherRef = isPersian ? englishTextRef : persianTextRef;
       const otherText = isPersian ? combined : translated;
-      if (otherRef.current && otherText) {
-        const otherMap = findPageLineOffsets(otherText);
-        const otherLineIdx = otherMap.get(activePage);
-        if (typeof otherLineIdx === 'number') {
-          const otherTotalLines = otherText.split(/\r?\n/).length;
-          otherRef.current.scrollTop = estimateScrollTopForLine(
-            otherLineIdx,
-            otherTotalLines,
-            otherRef.current.scrollHeight,
-            otherRef.current.clientHeight
-          );
-        }
-      }
+      syncTextareaToPage(otherRef.current, otherText, activePage);
 
       window.setTimeout(() => {
         isSyncingRef.current = false;
@@ -4422,6 +4431,9 @@ export function BatchPanel({
                           aria-label="متن ترجمه‌شده (فارسی)"
                           value={translated}
                           placeholder="متن ترجمه‌شده (فارسی) را اینجا وارد کنید..."
+                          onPaste={() => {
+                            pendingPasteSyncRef.current = true;
+                          }}
                           onChange={event => setTranslated(event.target.value)}
                         />
                       </div>
