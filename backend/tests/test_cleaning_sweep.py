@@ -318,6 +318,26 @@ def test_export_uses_original_image_for_pages_without_text(tmp_path, monkeypatch
     assert Image.open(io.BytesIO(archive.read('b.webp'))).size == (60, 60)   # ۴۰ + ۲۰
 
 
+def test_export_recovers_from_inverted_piece_bounds(tmp_path, monkeypatch):
+    """مختصات کهنه/معکوس نباید ساخت ZIP را با خطای Pillow متوقف کند."""
+    import io
+    import zipfile
+    from fastapi.testclient import TestClient
+    from app import main
+
+    page = _job(tmp_path, monkeypatch, (60, 40), [])
+    client = TestClient(main.app)
+    response = client.post('/api/batch/export', json={'items': [{
+        'jobId': page,
+        'name': 'broken.png',
+        'pieces': [{'jobId': page, 'source': True, 'top': 30, 'bottom': 10}],
+    }]})
+    assert response.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.namelist() == ['broken.webp']
+    assert Image.open(io.BytesIO(archive.read('broken.webp'))).size == (60, 40)
+
+
 def test_slice_cuts_tall_page_in_quiet_rows_and_keeps_all_rows():
     import numpy as np
     from app.main import _slice_cuts

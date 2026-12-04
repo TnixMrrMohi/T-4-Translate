@@ -2301,6 +2301,29 @@ def _export_page_image(job_id: str, source: bool, name: str, stale: list[str]) -
         raise
 
 
+def _safe_vertical_crop(image: Image.Image, top: int, bottom: int | None,
+                        *, job_id: str = "", name: str = "") -> Image.Image:
+    """Crop a vertical export piece without letting stale bounds abort the ZIP.
+
+    Seam metadata can outlive a re-render or refer to a slightly different image
+    height.  Pillow rejects an inverted box; clamp normal bounds and fall back to
+    the complete image when the stored range has no usable intersection.
+    """
+    height = image.height
+    requested_top = int(top)
+    requested_bottom = height if bottom is None else int(bottom)
+    clipped_top = max(0, min(height, requested_top))
+    clipped_bottom = max(0, min(height, requested_bottom))
+    if clipped_bottom <= clipped_top:
+        diagnostics.log_event(
+            "batch.export.invalid_crop", level=30, jobId=job_id,
+            name=name, imageHeight=height, top=requested_top,
+            bottom=requested_bottom,
+        )
+        return image.copy()
+    return image.crop((0, clipped_top, image.width, clipped_bottom))
+
+
 async def _build_batch_zip(items: list["BatchExportItem"], quality: int,
                           folder: str = "") -> tuple[Path, list[str]]:
     """هر صفحه را WebP می‌کند و همه را در یک ZIP موقت می‌ریزد.
@@ -2351,8 +2374,10 @@ async def _build_batch_zip(items: list["BatchExportItem"], quality: int,
                             for path, top, bottom in sources:
                                 with Image.open(path) as opened:
                                     rgb = opened.convert("RGB")
-                                    crops.append(rgb.crop((0, max(0, top), rgb.width,
-                                                           min(rgb.height, int(bottom) if bottom is not None else rgb.height))))
+                                    crops.append(_safe_vertical_crop(
+                                        rgb, top, bottom, job_id=path.parent.name,
+                                        name=item.name or name))
+                                    rgb.close()
                             width = crops[0].width
                             canvas = Image.new("RGB", (width, sum(c.height for c in crops)), (255, 255, 255))
                             offset = 0
@@ -2391,8 +2416,14 @@ async def _build_batch_zip(items: list["BatchExportItem"], quality: int,
 
                 def crop(render=render, target=target, top=item.top, bottom=item.bottom):
                     with Image.open(render) as opened:
-                        part = opened.convert("RGB").crop((0, max(0, top), opened.width, min(opened.height, bottom)))
+                        rgb = opened.convert("RGB")
+                        try:
+                            part = _safe_vertical_crop(
+                                rgb, top, bottom, job_id=item.jobId, name=item.name or name)
+                        finally:
+                            rgb.close()
                         part.save(target, format="WEBP", quality=quality, method=6)
+                        part.close()
 
                 await run_native_safely(crop)
                 archive.write(target, f"{prefix}{name}.webp")
