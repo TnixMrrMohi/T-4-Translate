@@ -121,7 +121,7 @@ export function TextLayoutEditor({
     if (selected === null) return;
     const onOutside = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('.layout-box') || target?.closest('.layout-popover') || target?.closest('.layout-toolbar')) return;
+      if (target?.closest('.layout-box') || target?.closest('.layout-popover') || target?.closest('.layout-toolbar') || target?.closest('.font-select-menu')) return;
       setSelected(null);
     };
     document.addEventListener('pointerdown', onOutside);

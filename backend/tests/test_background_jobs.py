@@ -261,3 +261,46 @@ def test_delete_chapter_keeps_jobs_referenced_by_other_chapters(tmp_path):
     assert pm.delete_chapter(pid, c1["id"]) is True
     assert shared_job.is_dir()
     assert not exclusive_job.exists()
+
+
+def test_download_job_handles_int_downloaded_and_syncs_folders(tmp_path, monkeypatch):
+    from app import crawler as crawler_mod
+
+    pm = ProjectManager(data_dir=tmp_path)
+    proj = pm.create_project("TestManhwa")
+    pid = proj["id"]
+    proj_path = pm.get_storage_path("TestManhwa")
+
+    class FakeCrawler:
+        def __init__(self, path):
+            self.path = path
+
+        def download_chapters(self, *, mode, range_from, range_to, on_progress, cancel_check):
+            ch_dir = self.path / "en" / "Chapter 12"
+            ch_dir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (20, 20), color=(255, 255, 255)).save(ch_dir / "001.png")
+            on_progress({"chapterTitle": "Chapter 12", "imageCurrent": 1, "imageTotal": 1})
+            return {"downloaded": 1, "skipped": 0, "chapters": 1}
+
+    monkeypatch.setattr(crawler_mod, "MangaCrawler", FakeCrawler)
+
+    async def _run():
+        mgr = DownloadJobManager()
+        job = mgr.start(
+            series_name="TestManhwa",
+            proj_path=proj_path,
+            mode="range",
+            range_from=12,
+            range_to=12,
+            project_id=pid,
+            pm_factory=lambda: pm,
+        )
+        await mgr._find_job(job["jobId"]).task
+        done = mgr.get_job(job["jobId"])
+        assert done is not None
+        assert done["status"] == "completed"
+        assert "1 چپتر" in done["detail"]
+        chapters = pm.list_chapters(pid)
+        assert any(c.get("name") == "Chapter 12" for c in chapters)
+
+    asyncio.run(_run())

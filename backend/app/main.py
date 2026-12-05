@@ -11,9 +11,12 @@ import warnings
 import json
 import os
 import platform
+import re
 import shutil
+import threading
 import time
 import uuid
+from urllib.parse import quote
 from typing import Literal
 from functools import partial
 from pathlib import Path
@@ -1568,9 +1571,52 @@ def get_clean(job_id: str):
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
+_JOB_EDIT_LOCKS_GUARD = threading.Lock()
+_JOB_EDIT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _job_edit_lock(job_id: str) -> threading.Lock:
+    with _JOB_EDIT_LOCKS_GUARD:
+        lock = _JOB_EDIT_LOCKS.get(job_id)
+        if lock is None:
+            lock = threading.Lock()
+            _JOB_EDIT_LOCKS[job_id] = lock
+        return lock
+
+
+def _safe_zip_filename(raw: str, fallback: str = "t4-batch-webp.zip") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9 ._()-]+", "", str(raw or "")).strip(" .")
+    if not cleaned:
+        return fallback
+    if not cleaned.lower().endswith(".zip"):
+        cleaned = f"{cleaned}.zip"
+    return cleaned[:120]
+
+
+def _chapter_zip_filename(ch: dict) -> str:
+    num = ch.get("chapterNumber")
+    if num is not None:
+        try:
+            fnum = float(num)
+            label = str(int(fnum)) if fnum.is_integer() else str(fnum)
+            return f"Chapter {label}.zip"
+        except (TypeError, ValueError):
+            pass
+    name = str(ch.get("name") or "").strip()
+    ascii_name = re.sub(r"[^A-Za-z0-9 ._()-]+", "", name).strip(" .")
+    if ascii_name:
+        return f"{ascii_name}.zip"
+    return "Chapter 1.zip"
+
+
 @app.post("/api/jobs/{job_id}/manual-clean")
-async def manual_clean(job_id: str, body: ManualCleanInput):
+def manual_clean(job_id: str, body: ManualCleanInput):
     """پاک‌سازی و ترمیم دستی با قلم‌مو یا کادر انتخابی روی تصویر."""
+    with _job_edit_lock(job_id):
+        return _manual_clean_impl(job_id, body)
+
+
+def _manual_clean_impl(job_id: str, body: ManualCleanInput):
     import base64
     from io import BytesIO
     import cv2
@@ -1748,25 +1794,31 @@ async def manual_clean(job_id: str, body: ManualCleanInput):
 @app.post("/api/jobs/{job_id}/manual-clean/undo")
 def manual_clean_undo(job_id: str):
     """بازگردانی آخرین تغییر دستی."""
-    workspace = workspace_for(job_id)
-    bak = workspace / "clean.png.bak"
-    if not bak.is_file():
-        raise HTTPException(400, "تغییری برای بازگردانی وجود ندارد.")
+    with _job_edit_lock(job_id):
+        workspace = workspace_for(job_id)
+        bak = workspace / "clean.png.bak"
+        if not bak.is_file():
+            raise HTTPException(400, "تغییری برای بازگردانی وجود ندارد.")
 
-    shutil.copyfile(bak, workspace / "clean.png")
-    bak.unlink()
-    _drop_render(workspace)
-    try:
-        (workspace / "clean-preview.png").unlink()
-    except FileNotFoundError:
-        pass
+        shutil.copyfile(bak, workspace / "clean.png")
+        bak.unlink()
+        _drop_render(workspace)
+        try:
+            (workspace / "clean-preview.png").unlink()
+        except FileNotFoundError:
+            pass
 
-    return {"ok": True, "restored": True}
+        return {"ok": True, "restored": True}
 
 
 @app.post("/api/jobs/{job_id}/manual-text")
-async def manual_text(job_id: str, body: ManualTextInput):
+def manual_text(job_id: str, body: ManualTextInput):
     """درج دستی متن فارسی با فونت، اندازه و چیدمان دلخواه روی تصویر."""
+    with _job_edit_lock(job_id):
+        return _manual_text_impl(job_id, body)
+
+
+def _manual_text_impl(job_id: str, body: ManualTextInput):
     workspace = workspace_for(job_id)
     if not workspace.is_dir():
         raise HTTPException(404, "کار یافت نشد.")
@@ -2492,16 +2544,17 @@ async def stage_batch_export(body: BatchExportInput) -> dict:
 
 
 @app.get("/api/batch/export/file/{export_id}.zip")
-def download_batch_export(export_id: str):
+def download_batch_export(export_id: str, filename: str = ""):
     """فایل ZIP آماده‌شده؛ با نام درست به‌عنوان دانلود فرستاده می‌شود."""
     if len(export_id) != 32 or any(ch not in "0123456789abcdef" for ch in export_id):
         raise HTTPException(404, "فایل خروجی پیدا نشد.")
     path = exports_dir() / f"{export_id}.zip"
     if not path.is_file():
         raise HTTPException(404, "فایل خروجی پیدا نشد؛ دوباره ZIP را بسازید.")
+    safe_name = _safe_zip_filename(filename)
     return FileResponse(path, media_type="application/zip",
                         headers={"Cache-Control": "no-store",
-                                 "Content-Disposition": 'attachment; filename="t4-batch-webp.zip"'})
+                                 "Content-Disposition": f'attachment; filename="{safe_name}"'})
 
 
 
@@ -4002,10 +4055,11 @@ async def export_project_batch_queue_zip(project_id: str, data: BatchQueueExport
             sub_archive.unlink(missing_ok=True)
             raise HTTPException(500, "ذخیرهٔ فایل خروجی ناموفق بود.") from None
 
+        zip_name = _chapter_zip_filename(ch)
         archives.append({
             "chapterId": cid,
-            "url": f"/api/batch/export/file/{sub_id}.zip",
-            "filename": f"t4-chapter-{folder}.zip",
+            "url": f"/api/batch/export/file/{sub_id}.zip?filename={quote(zip_name)}",
+            "filename": zip_name,
         })
         exported_ids.append(cid)
 

@@ -1,4 +1,5 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {persianFontName} from './fontName';
 import {fontCssFamily, loadFont, useFontFaces} from './fontFace';
 import {groupFonts, visibleFonts, type FontChoice, type FontGroup} from './fontGroups';
@@ -35,7 +36,9 @@ export function FontSelect({
   const [open, setOpen] = useState(false);
   // گروه‌های چندوزنی به‌طور پیش‌فرض بسته‌اند؛ کلیدِ موجود یعنی «باز».
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
   const boxRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
   // خانواده‌های پنهان (فونت خود برنامه) در فهرست نمی‌آیند؛ ولی اگر متنی از قبل با
   // همان فونت ذخیره شده باشد، نامش روی دکمه می‌ماند.
   const visible = useMemo(() => visibleFonts(fonts), [fonts]);
@@ -56,7 +59,10 @@ export function FontSelect({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (!boxRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!boxRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+        setOpen(false);
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
@@ -66,6 +72,38 @@ export function FontSelect({
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const updatePosition = () => {
+      const el = boxRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const menuWidth = Math.min(Math.max(rect.width, 220), Math.max(220, vw - 16));
+      const left = Math.max(8, Math.min(rect.left, vw - menuWidth - 8));
+      const spaceBelow = vh - rect.bottom - 10;
+      const spaceAbove = rect.top - 10;
+      const openUp = spaceBelow < 200 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(120, Math.min(320, openUp ? spaceAbove : spaceBelow));
+      setMenuStyle({
+        position: 'fixed',
+        left: `${left}px`,
+        width: `${menuWidth}px`,
+        maxHeight: `${maxHeight}px`,
+        zIndex: 2000,
+        ...(openUp ? {bottom: `${vh - rect.top + 4}px`, top: 'auto'} : {top: `${rect.bottom + 4}px`, bottom: 'auto'}),
+      });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
     };
   }, [open]);
 
@@ -140,8 +178,14 @@ export function FontSelect({
         </span>
         <span className="font-select-caret" aria-hidden="true">▾</span>
       </button>
-      {open && (
-        <ul className="font-select-menu" role="listbox" aria-label={ariaLabel}>
+      {open && createPortal(
+        <ul
+          ref={menuRef}
+          className={`font-select-menu${className ? ` ${className}-menu` : ''}`}
+          role="listbox"
+          aria-label={ariaLabel}
+          style={menuStyle}
+        >
           <li>
             <button
               type="button"
@@ -170,7 +214,8 @@ export function FontSelect({
               </li>
             );
           })}
-        </ul>
+        </ul>,
+        document.body,
       )}
     </div>
   );

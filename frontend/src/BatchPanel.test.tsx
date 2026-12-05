@@ -706,7 +706,7 @@ describe('ورود به مرحلهٔ ۴', () => {
     await waitFor(() => expect(clicked).toHaveLength(1));
     // آدرس همان فایلی است که سرور ساخته؛ دانلود در WebView2 هم به فایل تبدیل می‌شود.
     expect(posted).toEqual(['POST']);
-    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e1.zip', download: 't4-chapter-1.zip'});
+    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e1.zip?filename=Chapter%201.zip', download: 'Chapter 1.zip'});
     // صفحهٔ کهنه فقط گزارش می‌شود و خروجی ساخته می‌شود.
     expect(await screen.findByText(/صفحه تازه نبود/)).toBeInTheDocument();
     clickSpy.mockRestore();
@@ -742,7 +742,7 @@ describe('ورود به مرحلهٔ ۴', () => {
     await waitFor(() => expect(clicked).toHaveLength(1));
     // پوشهٔ چپتر از شمارهٔ چپتر می‌آید (در دادهٔ آزمایش «چپتر ۱»).
     expect(bodies[0].folder).toBe('1');
-    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e2.zip', download: 't4-chapter-1.zip'});
+    expect(clicked[0]).toEqual({href: '/api/batch/export/file/e2.zip?filename=Chapter%201.zip', download: 'Chapter 1.zip'});
     clickSpy.mockRestore();
   });
 

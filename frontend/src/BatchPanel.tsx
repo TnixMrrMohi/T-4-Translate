@@ -390,7 +390,7 @@ function BatchOcrModal({
   const [modalBrushSize, setModalBrushSize] = useState(35);
   const [modalSelection, setModalSelection] = useState<SelectionInfo | null>(null);
   const [modalClearSignal, setModalClearSignal] = useState(0);
-  const [modalBusy, setModalBusy] = useState(false);
+  const [pendingModalOps, setPendingModalOps] = useState(0);
   const [modalStatus, setModalStatus] = useState('');
   const [modalCustomText, setModalCustomText] = useState('');
   const [modalCustomFontId, setModalCustomFontId] = useState('');
@@ -464,27 +464,38 @@ function BatchOcrModal({
   };
 
   const handleModalApplyText = async () => {
-    if (!modalSelection?.box || modalBusy) return;
+    const selection = modalSelection;
+    if (!selection?.box) return;
     if (!modalCustomText.trim()) {
       setModalStatus('لطفاً ابتدا متن فارسی را بنویسید.');
       return;
     }
-    setModalBusy(true);
-    setModalStatus('در حال درج متن روی تصویر…');
+    const targetJobId = selection.jobId;
+    const textValue = modalCustomText.trim();
+    const fontId = modalCustomFontId || undefined;
+    const fontSize = modalCustomFontSize || undefined;
+    const color = modalCustomColor;
+    const strokeColor = modalCustomStroke ? (modalCustomColor === '#ffffff' ? '#000000' : '#ffffff') : undefined;
+    const strokeWidth = modalCustomStroke ? 2 : 0;
+    const align = modalCustomAlign;
+
+    setModalSelection(null);
+    setModalClearSignal(c => c + 1);
+    setPendingModalOps(c => c + 1);
     try {
-      const res = await fetch(`/api/jobs/${modalSelection.jobId}/manual-text`, {
+      const res = await fetch(`/api/jobs/${targetJobId}/manual-text`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          text: modalCustomText.trim(),
-          box: modalSelection.box,
-          view_size: modalSelection.viewSize,
-          font_id: modalCustomFontId || undefined,
-          font_size: modalCustomFontSize || undefined,
-          color: modalCustomColor,
-          stroke_color: modalCustomStroke ? (modalCustomColor === '#ffffff' ? '#000000' : '#ffffff') : undefined,
-          stroke_width: modalCustomStroke ? 2 : 0,
-          align: modalCustomAlign,
+          text: textValue,
+          box: selection.box,
+          view_size: selection.viewSize,
+          font_id: fontId,
+          font_size: fontSize,
+          color,
+          stroke_color: strokeColor,
+          stroke_width: strokeWidth,
+          align,
         }),
       });
 
@@ -493,9 +504,6 @@ function BatchOcrModal({
         throw new Error(err.detail || 'خطا در درج متن');
       }
 
-      const targetJobId = modalSelection.jobId;
-      setModalSelection(null);
-      setModalClearSignal(c => c + 1);
       setModalStatus('متن با موفقیت روی تصویر درج شد.');
       setTimeout(() => setModalStatus(''), 2500);
       if (kind === 'render') {
@@ -508,36 +516,39 @@ function BatchOcrModal({
     } catch (err) {
       setModalStatus(err instanceof Error ? err.message : 'خطا در درج متن');
     } finally {
-      setModalBusy(false);
+      setPendingModalOps(c => Math.max(0, c - 1));
     }
   };
 
   const handleModalExecuteClean = async () => {
-    if (!modalSelection || modalBusy) return;
-    if (modalSelection.tool === 'text') {
+    const selection = modalSelection;
+    if (!selection) return;
+    if (selection.tool === 'text') {
       await handleModalApplyText();
       return;
     }
-    setModalBusy(true);
-    setModalStatus('در حال ترمیم…');
-    try {
-      let body: {
-        mask_base64?: string;
-        boxes?: number[][];
-        patch?: {target_box: number[]; source_box: number[]};
-        view_size?: number[];
-      } = {
-        view_size: modalSelection.viewSize,
-      };
-      if (modalSelection.tool === 'patch' && modalSelection.patch) {
-        body.patch = modalSelection.patch;
-      } else if (modalSelection.tool === 'box' && modalSelection.box) {
-        body.boxes = [modalSelection.box];
-      } else if (modalSelection.maskBase64) {
-        body.mask_base64 = modalSelection.maskBase64;
-      }
+    const targetJobId = selection.jobId;
+    const body: {
+      mask_base64?: string;
+      boxes?: number[][];
+      patch?: {target_box: number[]; source_box: number[]};
+      view_size?: number[];
+    } = {
+      view_size: selection.viewSize,
+    };
+    if (selection.tool === 'patch' && selection.patch) {
+      body.patch = selection.patch;
+    } else if (selection.tool === 'box' && selection.box) {
+      body.boxes = [selection.box];
+    } else if (selection.maskBase64) {
+      body.mask_base64 = selection.maskBase64;
+    }
 
-      const res = await fetch(`/api/jobs/${modalSelection.jobId}/manual-clean`, {
+    setModalSelection(null);
+    setModalClearSignal(c => c + 1);
+    setPendingModalOps(c => c + 1);
+    try {
+      const res = await fetch(`/api/jobs/${targetJobId}/manual-clean`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body),
@@ -548,9 +559,6 @@ function BatchOcrModal({
         throw new Error(err.detail || 'خطا در پاک‌سازی دستی');
       }
 
-      const targetJobId = modalSelection.jobId;
-      setModalSelection(null);
-      setModalClearSignal(c => c + 1);
       setModalStatus('ناحیه با موفقیت پاک‌سازی شد.');
       setTimeout(() => setModalStatus(''), 2500);
       if (kind === 'render') {
@@ -563,16 +571,16 @@ function BatchOcrModal({
     } catch (err) {
       setModalStatus(err instanceof Error ? err.message : 'خطا در پاک‌سازی دستی');
     } finally {
-      setModalBusy(false);
+      setPendingModalOps(c => Math.max(0, c - 1));
     }
   };
 
   const handleModalUndo = async () => {
-    if (modalBusy) return;
+    if (pendingModalOps > 0) return;
     const jId = modalSelection?.jobId || pages[0]?.jobId;
     if (!jId) return;
 
-    setModalBusy(true);
+    setPendingModalOps(c => c + 1);
     setModalStatus('در حال بازگردانی…');
     try {
       const res = await fetch(`/api/jobs/${jId}/manual-clean/undo`, {
@@ -597,7 +605,7 @@ function BatchOcrModal({
     } catch (err) {
       setModalStatus(err instanceof Error ? err.message : 'خطا در بازگردانی');
     } finally {
-      setModalBusy(false);
+      setPendingModalOps(c => Math.max(0, c - 1));
     }
   };
 
@@ -651,7 +659,7 @@ function BatchOcrModal({
           {(kind === 'clean' || kind === 'render') && (
             <div className="manual-toolbar" style={{margin: '0 8px', padding: '2px 8px', display: 'inline-flex'}} role="toolbar" aria-label="ابزارهای ترمیم دستی در بزرگ‌نمایی">
               <span className="manual-toolbar-label">ترمیم دستی:</span>
-              {!modalBusy && !modalSelection && (
+              {!modalSelection && (
                 <>
                   {(modalTool === 'none' || modalTool === 'brush') && (
                     <button
@@ -767,7 +775,7 @@ function BatchOcrModal({
               )}
                 </>
               )}
-              {!modalBusy && modalSelection && (
+              {modalSelection && (
                 <div className="manual-action-pill">
                   <span style={{fontSize: '12px', color: '#00ffcc', fontWeight: 600}}>
                     {modalSelection.pageName || 'ناحیه انتخاب‌شده'}:
@@ -776,7 +784,6 @@ function BatchOcrModal({
                     type="button"
                     className="primary small"
                     onClick={handleModalExecuteClean}
-                    disabled={modalBusy}
                     style={{padding: '3px 10px', fontSize: '12px'}}
                   >
                     {modalSelection.tool === 'patch' ? '✨ اعمال وصله' : '✨ پاک‌سازی این بخش'}
@@ -788,16 +795,15 @@ function BatchOcrModal({
                       setModalSelection(null);
                       setModalClearSignal(c => c + 1);
                     }}
-                    disabled={modalBusy}
                     style={{padding: '3px 8px', fontSize: '12px'}}
                   >
                     ✕ لغو
                   </button>
                 </div>
               )}
-              {modalStatus && (
+              {(pendingModalOps > 0 || modalStatus) && (
                 <span style={{fontSize: '11px', color: '#00ffcc', marginInlineStart: '6px'}}>
-                  {modalStatus}
+                  {pendingModalOps > 0 ? `در حال پردازش (${pendingModalOps})…` : modalStatus}
                 </span>
               )}
             </div>
@@ -1549,7 +1555,7 @@ export function BatchPanel({
   const [brushSize, setBrushSize] = useState(35);
   const [activeSelection, setActiveSelection] = useState<SelectionInfo | null>(null);
   const [clearSignal, setClearSignal] = useState(0);
-  const [manualCleanBusy, setManualCleanBusy] = useState(false);
+  const [pendingManualCount, setPendingManualCount] = useState(0);
   const [manualStatus, setManualStatus] = useState('');
   const [customText, setCustomText] = useState('');
   const [customFontId, setCustomFontId] = useState('');
@@ -1584,28 +1590,40 @@ export function BatchPanel({
   }, [previewModalOpen]);
 
   const handleApplyText = async () => {
-    if (!activeSelection?.box || manualCleanBusy) return;
+    const selection = activeSelection;
+    if (!selection?.box) return;
     if (!customText.trim()) {
       setManualStatus('لطفاً ابتدا متن فارسی را بنویسید.');
       return;
     }
-    setManualCleanBusy(true);
-    setManualStatus('در حال درج متن روی تصویر…');
+    const targetJobId = selection.jobId;
+    const textValue = customText.trim();
+    const fontId = customFontId || undefined;
+    const fontSize = customFontSize || undefined;
+    const color = customColor;
+    const strokeColor = customStroke ? (customColor === '#ffffff' ? '#000000' : '#ffffff') : undefined;
+    const strokeWidth = customStroke ? 2 : 0;
+    const align = customAlign;
+    const angle = selection.angle ?? 0;
+
+    setActiveSelection(null);
+    setClearSignal(c => c + 1);
+    setPendingManualCount(c => c + 1);
     try {
-      const res = await fetch(`/api/jobs/${activeSelection.jobId}/manual-text`, {
+      const res = await fetch(`/api/jobs/${targetJobId}/manual-text`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          text: customText.trim(),
-          box: activeSelection.box,
-          view_size: activeSelection.viewSize,
-          font_id: customFontId || undefined,
-          font_size: customFontSize || undefined,
-          color: customColor,
-          stroke_color: customStroke ? (customColor === '#ffffff' ? '#000000' : '#ffffff') : undefined,
-          stroke_width: customStroke ? 2 : 0,
-          align: customAlign,
-          angle: activeSelection.angle ?? 0,
+          text: textValue,
+          box: selection.box,
+          view_size: selection.viewSize,
+          font_id: fontId,
+          font_size: fontSize,
+          color,
+          stroke_color: strokeColor,
+          stroke_width: strokeWidth,
+          align,
+          angle,
         }),
       });
 
@@ -1614,9 +1632,6 @@ export function BatchPanel({
         throw new Error(err.detail || 'خطا در درج متن');
       }
 
-      const targetJobId = activeSelection.jobId;
-      setActiveSelection(null);
-      setClearSignal(c => c + 1);
       setManualStatus('متن با موفقیت روی تصویر درج شد.');
       setTimeout(() => setManualStatus(''), 2500);
       if (batchStep === 4) {
@@ -1630,36 +1645,39 @@ export function BatchPanel({
     } catch (err) {
       setManualStatus(err instanceof Error ? err.message : 'خطا در درج متن');
     } finally {
-      setManualCleanBusy(false);
+      setPendingManualCount(c => Math.max(0, c - 1));
     }
   };
 
   const handleExecuteClean = async () => {
-    if (!activeSelection || manualCleanBusy) return;
-    if (activeSelection.tool === 'text') {
+    const selection = activeSelection;
+    if (!selection) return;
+    if (selection.tool === 'text') {
       await handleApplyText();
       return;
     }
-    setManualCleanBusy(true);
-    setManualStatus('در حال ترمیم…');
-    try {
-      let body: {
-        mask_base64?: string;
-        boxes?: number[][];
-        patch?: {target_box: number[]; source_box: number[]};
-        view_size?: number[];
-      } = {
-        view_size: activeSelection.viewSize,
-      };
-      if (activeSelection.tool === 'patch' && activeSelection.patch) {
-        body.patch = activeSelection.patch;
-      } else if (activeSelection.tool === 'box' && activeSelection.box) {
-        body.boxes = [activeSelection.box];
-      } else if (activeSelection.maskBase64) {
-        body.mask_base64 = activeSelection.maskBase64;
-      }
+    const targetJobId = selection.jobId;
+    const body: {
+      mask_base64?: string;
+      boxes?: number[][];
+      patch?: {target_box: number[]; source_box: number[]};
+      view_size?: number[];
+    } = {
+      view_size: selection.viewSize,
+    };
+    if (selection.tool === 'patch' && selection.patch) {
+      body.patch = selection.patch;
+    } else if (selection.tool === 'box' && selection.box) {
+      body.boxes = [selection.box];
+    } else if (selection.maskBase64) {
+      body.mask_base64 = selection.maskBase64;
+    }
 
-      const res = await fetch(`/api/jobs/${activeSelection.jobId}/manual-clean`, {
+    setActiveSelection(null);
+    setClearSignal(c => c + 1);
+    setPendingManualCount(c => c + 1);
+    try {
+      const res = await fetch(`/api/jobs/${targetJobId}/manual-clean`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body),
@@ -1670,9 +1688,6 @@ export function BatchPanel({
         throw new Error(err.detail || 'خطا در پاک‌سازی دستی');
       }
 
-      const targetJobId = activeSelection.jobId;
-      setActiveSelection(null);
-      setClearSignal(c => c + 1);
       setManualStatus('ناحیه با موفقیت پاک‌سازی شد.');
       setTimeout(() => setManualStatus(''), 2500);
       if (batchStep === 4) {
@@ -1686,16 +1701,16 @@ export function BatchPanel({
     } catch (err) {
       setManualStatus(err instanceof Error ? err.message : 'خطا در پاک‌سازی دستی');
     } finally {
-      setManualCleanBusy(false);
+      setPendingManualCount(c => Math.max(0, c - 1));
     }
   };
 
   const handleUndoClean = async () => {
-    if (manualCleanBusy) return;
+    if (pendingManualCount > 0) return;
     const jId = activeSelection?.jobId || pages[0]?.jobId;
     if (!jId) return;
 
-    setManualCleanBusy(true);
+    setPendingManualCount(c => c + 1);
     setManualStatus('در حال بازگردانی…');
     try {
       const res = await fetch(`/api/jobs/${jId}/manual-clean/undo`, {
@@ -1720,7 +1735,7 @@ export function BatchPanel({
     } catch (err) {
       setManualStatus(err instanceof Error ? err.message : 'خطا در بازگردانی');
     } finally {
-      setManualCleanBusy(false);
+      setPendingManualCount(c => Math.max(0, c - 1));
     }
   };
 
@@ -2665,8 +2680,14 @@ export function BatchPanel({
       }, 'ساخت ZIP');
       setBatchProgress(prev => ({...prev, fraction: 1.0}));
       const staged = await response.json() as {url?: string; exportId?: string; stale?: string[]; warnings?: string[]};
-      const archiveName = folder ? `t4-chapter-${folder}.zip` : 't4-batch-webp.zip';
-      downloadUrl(staged.url || `/api/batch/export/file/${staged.exportId}.zip`, archiveName);
+      const chNum = activeChapter?.chapterNumber;
+      const asciiName = (activeChapter?.name || '').replace(/[^A-Za-z0-9 ._()-]+/g, '').trim();
+      const archiveName = chNum != null
+        ? `Chapter ${chNum}.zip`
+        : (asciiName ? `${asciiName}.zip` : 'Chapter 1.zip');
+      const baseExportUrl = staged.url || `/api/batch/export/file/${staged.exportId}.zip`;
+      const sep = baseExportUrl.includes('?') ? '&' : '?';
+      downloadUrl(`${baseExportUrl}${sep}filename=${encodeURIComponent(archiveName)}`, archiveName);
       setZipDone(true);
       const stateOf = (jobId: string) => pages.find(p => p.jobId === jobId)?.state;
       const skipped = outFiles.filter(file => !file.pieces.every(piece => stateOf(piece.jobId) === 'done'));
@@ -2841,7 +2862,7 @@ export function BatchPanel({
   const renderManualToolbar = () => (
     <div className="manual-toolbar" role="toolbar" aria-label="ابزارهای پاک‌سازی و ترمیم دستی">
       <span className="manual-toolbar-label">ترمیم دستی:</span>
-      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'brush') && (
+      {!activeSelection && (manualTool === 'none' || manualTool === 'brush') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'brush' ? 'is-active' : ''}`}
@@ -2855,7 +2876,7 @@ export function BatchPanel({
         🖌️ قلم‌مو
       </button>
       )}
-      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'box') && (
+      {!activeSelection && (manualTool === 'none' || manualTool === 'box') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'box' ? 'is-active' : ''}`}
@@ -2869,7 +2890,7 @@ export function BatchPanel({
         🔲 کادر انتخابی
       </button>
       )}
-      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'patch') && (
+      {!activeSelection && (manualTool === 'none' || manualTool === 'patch') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'patch' ? 'is-active' : ''}`}
@@ -2883,7 +2904,7 @@ export function BatchPanel({
         🩹 وصله (الگوبرداری)
       </button>
       )}
-      {!manualCleanBusy && !activeSelection && (manualTool === 'none' || manualTool === 'text') && (
+      {!activeSelection && (manualTool === 'none' || manualTool === 'text') && (
       <button
         type="button"
         className={`ghost small ${manualTool === 'text' ? 'is-active' : ''}`}
@@ -2897,7 +2918,7 @@ export function BatchPanel({
         ✍️ درج متن
       </button>
       )}
-      {!manualCleanBusy && !activeSelection && manualTool === 'brush' && (
+      {!activeSelection && manualTool === 'brush' && (
         <label className="manual-brush-slider">
           اندازه:
           <input
@@ -3010,7 +3031,7 @@ export function BatchPanel({
           </div>
         </div>
       )}
-      {!manualCleanBusy && activeSelection && (
+      {activeSelection && (
         <div className="manual-action-pill">
           <span style={{fontSize: '12px', color: '#00ffcc', fontWeight: 600}}>
             {activeSelection.pageName || 'ناحیه انتخاب‌شده'}:
@@ -3019,7 +3040,6 @@ export function BatchPanel({
             type="button"
             className="primary small"
             onClick={handleExecuteClean}
-            disabled={manualCleanBusy}
             style={{padding: '3px 10px', fontSize: '12px'}}
           >
             {activeSelection.tool === 'patch'
@@ -3035,16 +3055,15 @@ export function BatchPanel({
               setActiveSelection(null);
               setClearSignal(c => c + 1);
             }}
-            disabled={manualCleanBusy}
             style={{padding: '3px 8px', fontSize: '12px'}}
           >
             ✕ لغو
           </button>
         </div>
       )}
-      {manualStatus && (
+      {(pendingManualCount > 0 || manualStatus) && (
         <span style={{fontSize: '11px', color: '#00ffcc', marginInlineStart: '6px'}}>
-          {manualStatus}
+          {pendingManualCount > 0 ? `در حال پردازش (${pendingManualCount})…` : manualStatus}
         </span>
       )}
     </div>
@@ -4895,17 +4914,6 @@ export function BatchPanel({
             <>
               <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginBottom: '8px'}}>
                 <h2 className="wizard-title" style={{margin: 0}}>مرحله ۷: درج ترجمه</h2>
-                {!busy && (
-                  <button
-                    type="button"
-                    className="batch-btn-compact ocr"
-                    disabled={needsTranslation && !translated.trim()}
-                    onClick={() => void run(undefined, 'render')}
-                    title="اجرای مجدد درج ترجمه برای همهٔ صفحات"
-                  >
-                    درج دوبارهٔ ترجمه روی همهٔ صفحه‌ها
-                  </button>
-                )}
               </div>
 
               {!busy && (

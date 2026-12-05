@@ -214,7 +214,7 @@ class DownloadJobManager:
                         break
             if target_pid:
                 try:
-                    await asyncio.to_thread(pm.sync_project_chapters, target_pid)
+                    await asyncio.to_thread(pm.sync_project_folders, target_pid)
                 except Exception:
                     log.exception("Auto-sync after download failed for project %s", target_pid)
 
@@ -223,7 +223,12 @@ class DownloadJobManager:
                 job.detail = "دانلود با درخواست کاربر متوقف شد."
             else:
                 job.status = "completed"
-                dl_count = len((result or {}).get("downloaded") or []) if isinstance(result, dict) else 0
+                raw_dl = (result or {}).get("downloaded") if isinstance(result, dict) else 0
+                dl_count = (
+                    len(raw_dl)
+                    if isinstance(raw_dl, (list, tuple, set, dict))
+                    else int(raw_dl or 0)
+                )
                 job.detail = (
                     f"دانلود کامل شد ({dl_count} چپتر)"
                     if dl_count > 0
