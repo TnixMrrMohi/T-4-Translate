@@ -166,7 +166,7 @@ function WizardHarness({
 
 /** جادوگر جدید: انتخاب پروژه ← افزودن چپتر ← انتخاب چپتر ← محیط پردازش تصاویر */
 async function openWorkspace(chapterNumber: 1 | 2 = 1) {
-  fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+  fireEvent.click(await screen.findByText('Solo Leveling'));
   fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
   fireEvent.click(await screen.findByText(`چپتر ${toFaDigits(chapterNumber)}`));
   await screen.findByRole('heading', {name: /مرحله ۴: استخراج متن/});
@@ -208,7 +208,7 @@ describe('ورود به مرحلهٔ ۴', () => {
       : undefined));
     render(<WizardHarness onClose={() => {}} />);
 
-    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByText('Solo Leveling'));
     fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
     fireEvent.click(await screen.findByText('چپتر ۱'));
 
@@ -225,7 +225,7 @@ describe('ورود به مرحلهٔ ۴', () => {
     );
     render(<WizardHarness onClose={() => {}} />);
 
-    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByText('Solo Leveling'));
     fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
     fireEvent.click(await screen.findByText('چپتر ۱'));
 
@@ -839,8 +839,8 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
 
     render(<WizardHarness onClose={() => {}} />);
 
-    // مرحله ۱: انتخاب پروژه
-    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    // مرحله ۱: انتخاب پروژه با کلیک روی کارت
+    fireEvent.click(await screen.findByText('Solo Leveling'));
 
     // مرحله ۲: افزودن یا دانلود چپتر
     expect(await screen.findByRole('heading', {name: /مرحله ۲: افزودن یا دانلود چپترها/})).toBeInTheDocument();
@@ -1022,7 +1022,7 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     render(<WizardHarness onClose={() => {}} />);
-    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByText('Solo Leveling'));
     fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
 
     // پیش‌فرض فقط چپتر ۲ (نیمه‌کاره) دیده می‌شود و چپتر ۱ (مرحله ۷ سبز) مخفی است
@@ -1063,7 +1063,7 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     });
 
     render(<WizardHarness onClose={() => {}} />);
-    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByText('Solo Leveling'));
     fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
 
     expect(await screen.findByText('چپتر ۱')).toBeInTheDocument();
@@ -1080,7 +1080,7 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     mockProjectApi([{page: 1, name: '001.png', jobId: 'j1', revision: 'r1', text: '[1] Hello', state: 'extracted'}]);
     render(<WizardHarness onClose={() => {}} />);
 
-    fireEvent.click(await screen.findByRole('button', {name: 'انتخاب پروژه ←'}));
+    fireEvent.click(await screen.findByText('Solo Leveling'));
     fireEvent.click(await screen.findByRole('button', {name: /ادامه به مرحله ۳/}));
     fireEvent.click(await screen.findByText('چپتر ۱'));
 
@@ -1089,5 +1089,34 @@ describe('مدیریت چندچپتری در BatchPanel', () => {
     fireEvent.click(screen.getByRole('button', {name: /3\. انتخاب چپتر/}));
 
     expect(await screen.findByRole('heading', {name: /مرحله ۳: انتخاب چپتر/})).toBeInTheDocument();
+  });
+
+  it('در مرحله ۱ دکمه اطلاعات مودال بدون تعداد چپتر را باز می‌کند و دکمه کپی بدون پیام به حالت کپی شد می‌رود', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText}, configurable: true});
+    mockProjectApi([], '', url => (
+      url === '/api/projects'
+        ? {ok: true, status: 200, json: async () => [{id: 'proj_test', name: 'Solo Leveling', totalChapters: 2, storagePath: 'C:\\manhwa\\Solo Leveling'}]}
+        : undefined
+    ));
+
+    render(<WizardHarness onClose={() => {}} />);
+
+    const infoBtn = await screen.findByRole('button', {name: 'مشخصات پروژه Solo Leveling'});
+    expect(screen.queryByRole('button', {name: 'انتخاب پروژه ←'})).toBeNull();
+    fireEvent.click(infoBtn);
+
+    expect(await screen.findByRole('heading', {name: /مشخصات پروژه: Solo Leveling/})).toBeInTheDocument();
+    expect(screen.queryByText(/تعداد چپترها:/)).toBeNull();
+    expect(screen.getByText('C:\\manhwa\\Solo Leveling')).toBeInTheDocument();
+
+    const copyBtn = screen.getByRole('button', {name: /کپی آدرس فولدر/});
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('C:\\manhwa\\Solo Leveling'));
+    expect(screen.getByRole('button', {name: 'کپی شد'})).toBeDisabled();
+    expect(screen.queryByText(/با موفقیت کپی شد/)).toBeNull();
+
+    await waitFor(() => expect(screen.getByRole('button', {name: /کپی آدرس فولدر/})).toBeEnabled(), {timeout: 3500});
   });
 });

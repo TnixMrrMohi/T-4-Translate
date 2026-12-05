@@ -942,6 +942,18 @@ export function BatchPanel({
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(''), 3000);
   };
+  const loadedChapterIdRef = useRef<string>('');
+  const [folderPathCopied, setFolderPathCopied] = useState(false);
+  const folderCopiedTimer = useRef<number | null>(null);
+  const copyFolderPath = async (target: string) => {
+    if (!target || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(target);
+    setFolderPathCopied(true);
+    if (folderCopiedTimer.current) window.clearTimeout(folderCopiedTimer.current);
+    folderCopiedTimer.current = window.setTimeout(() => {
+      setFolderPathCopied(false);
+    }, 2500);
+  };
   const [progress, setProgress] = useState('');
   const cancel = useRef(false);
   const runJobIdsRef = useRef<string[]>([]);
@@ -1048,12 +1060,12 @@ export function BatchPanel({
   const saveTimeoutRef = useRef<number | null>(null);
 
   const handleExplicitSave = async () => {
-    if (!activeProjectId) return;
+    if (!activeProjectId || !activeChapterId || loadedChapterIdRef.current !== activeChapterId) return;
     const nextReviewed = batchStep === 3 ? true : cleanReviewed;
     if (batchStep === 3 && !cleanReviewed) setCleanReviewed(true);
     setSaveStatus('saving');
     try {
-      await fetch(`/api/projects/${activeProjectId}/save-state`, {
+      await fetch(`/api/projects/${activeProjectId}/chapters/${activeChapterId}/save-state`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1182,6 +1194,13 @@ export function BatchPanel({
       ? `«${chapterLabel(targets[0])}»`
       : `${targets.length} چپتر انتخاب‌شده`;
     if (!confirm(`آیا از حذف کامل ${summary} با همهٔ تصاویر و فایل‌هایش مطمئن هستید؟`)) return;
+    if (activeChapterId && targets.some(ch => ch.id === activeChapterId)) {
+      if (saveTimeoutRef.current) {
+        window.clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      loadedChapterIdRef.current = '';
+    }
     setDeletingChapters(true);
     let deleted = 0;
     try {
@@ -1189,7 +1208,17 @@ export function BatchPanel({
         const res = await fetch(`/api/projects/${activeProjectId}/chapters/${ch.id}`, {method: 'DELETE'});
         if (res.ok) {
           deleted += 1;
-          if (activeChapterId === ch.id) setActiveChapterId('');
+          if (activeChapterId === ch.id) {
+            setActiveChapterId('');
+            setPages([]);
+            setOutFiles([]);
+            setTranslated('');
+            setCleanDone(false);
+            setCleanReviewed(false);
+            setRenderDone(false);
+            setZipDone(false);
+            setBatchStep(1);
+          }
         }
       }
       if (deleted === 0) throw new Error('حذف چپترها انجام نشد');
@@ -1295,6 +1324,11 @@ export function BatchPanel({
 
   const handleSwitchChapter = async (targetChapterId: string): Promise<number> => {
     if (!activeProjectId) return 0;
+    if (saveTimeoutRef.current) {
+      window.clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    loadedChapterIdRef.current = '';
     setActiveChapterId(targetChapterId);
     setFolderFiles([]);
     let fileCount = 0;
@@ -1310,6 +1344,7 @@ export function BatchPanel({
         setCleanReviewed(Boolean(ch.cleanReviewed));
         setRenderDone(Boolean(ch.renderDone));
         setZipDone(Boolean(ch.zipDone));
+        loadedChapterIdRef.current = targetChapterId;
         // انتخاب چپتر همیشه از مرحلهٔ ۴ (استخراج متن) آغاز می‌شود؛ مرحلهٔ ذخیره‌شدهٔ
         // چپتر پرش نمی‌کند تا کاربر خودش مرحله‌ها را یکی‌یکی طی کند.
         setBatchStep(1);
@@ -1352,6 +1387,11 @@ export function BatchPanel({
 
   // بارگذاری پروژهٔ انتخاب‌شده
   useEffect(() => {
+    if (saveTimeoutRef.current) {
+      window.clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    loadedChapterIdRef.current = '';
     if (!activeProjectId) {
       setActiveProjectMeta(null);
       setFolderFiles([]);
@@ -1388,6 +1428,7 @@ export function BatchPanel({
                 setCleanReviewed(Boolean(ch.cleanReviewed));
                 setRenderDone(Boolean(ch.renderDone));
                 setZipDone(Boolean(ch.zipDone));
+                loadedChapterIdRef.current = chapterId;
                 void scanFolderFiles(ch.sourcePath);
               })
               .catch(() => {});
@@ -1458,13 +1499,15 @@ export function BatchPanel({
 
   // ذخیرهٔ خودکار وضعیت روی دیسک در پروژهٔ فعال
   useEffect(() => {
-    if (!activeProjectId) return;
+    if (!activeProjectId || !activeChapterId || loadedChapterIdRef.current !== activeChapterId) return;
+    const targetProjectId = activeProjectId;
+    const targetChapterId = activeChapterId;
     if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
     // ذخیرهٔ خودکار بی‌صداست: فقط ذخیرهٔ دستی («ذخیره کار») نشان «ذخیره شد» می‌دهد،
     // وگرنه صرفِ ورود به مرحلهٔ ۴ یا جابه‌جایی مرحله‌ها پیام ذخیره نشان می‌داد.
     saveTimeoutRef.current = window.setTimeout(async () => {
       try {
-        await fetch(`/api/projects/${activeProjectId}/save-state`, {
+        await fetch(`/api/projects/${targetProjectId}/chapters/${targetChapterId}/save-state`, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
@@ -1483,11 +1526,12 @@ export function BatchPanel({
     return () => {
       if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
     };
-  }, [activeProjectId, batchStep, pages, translated, outFiles, cleanDone, cleanReviewed, renderDone, zipDone]);
+  }, [activeProjectId, activeChapterId, batchStep, pages, translated, outFiles, cleanDone, cleanReviewed, renderDone, zipDone]);
 
   useEffect(() => {
     return () => {
       if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
+      if (folderCopiedTimer.current) window.clearTimeout(folderCopiedTimer.current);
     };
   }, []);
   const [chapterVersion, setChapterVersion] = useState(() => Date.now());
@@ -1769,9 +1813,9 @@ export function BatchPanel({
   const doReset = async () => {
     if (busy !== null) return;
     // قبل از ریست، اگر در پروژه فعالی بودیم، اطلاعات و تنظیمات را یک‌بار در دیسک ذخیره می‌کنیم
-    if (activeProjectId) {
+    if (activeProjectId && activeChapterId && loadedChapterIdRef.current === activeChapterId) {
       try {
-        await fetch(`/api/projects/${activeProjectId}/save-state`, {
+        await fetch(`/api/projects/${activeProjectId}/chapters/${activeChapterId}/save-state`, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
@@ -3211,53 +3255,59 @@ export function BatchPanel({
                         key={p.id}
                         className={`batch-project-card-item ${isSelected ? 'is-selected' : ''}`}
                         onClick={() => {
-                          // کلیک روی بدنه کارت مودال مشخصات و آدرس را باز می‌کند
-                          setInfoModalProject(p);
+                          onActiveProjectChange?.(p.id);
+                          setPrepStep(2);
                         }}
                         style={{cursor: 'pointer'}}
                       >
                         <div className="batch-project-card-title" style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
                           <span className="batch-project-card-title-name" title={p.name}>{p.name}</span>
-                          <button
-                            type="button"
-                            className="icon-button trash"
-                            title="حذف این پروژه"
-                            style={{color: '#f87171', padding: '2px 4px'}}
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              if (confirm(`آیا از حذف کامل پروژه «${p.name}» مطمئن هستید؟`)) {
-                                try {
-                                  const delRes = await fetch(`/api/projects/${p.id}`, {method: 'DELETE'});
-                                  if (delRes.ok) {
-                                    if (activeProjectId === p.id) {
-                                      onActiveProjectChange?.('');
+                          <div style={{display: 'flex', alignItems: 'center', gap: '4px'}}>
+                            <button
+                              type="button"
+                              className="icon-button"
+                              title="مشخصات و آدرس پروژه"
+                              aria-label={`مشخصات پروژه ${p.name}`}
+                              style={{borderRadius: '50%', width: '30px', height: '30px', color: '#38bdf8'}}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setInfoModalProject(p);
+                              }}
+                            >
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="10" />
+                                <line x1="12" y1="16" x2="12" y2="12" />
+                                <line x1="12" y1="8" x2="12.01" y2="8" />
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-button trash"
+                              title="حذف این پروژه"
+                              style={{color: '#f87171', padding: '2px 4px', borderRadius: '50%', width: '30px', height: '30px'}}
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                if (confirm(`آیا از حذف کامل پروژه «${p.name}» مطمئن هستید؟`)) {
+                                  try {
+                                    const delRes = await fetch(`/api/projects/${p.id}`, {method: 'DELETE'});
+                                    if (delRes.ok) {
+                                      if (activeProjectId === p.id) {
+                                        onActiveProjectChange?.('');
+                                      }
+                                      await fetchProjectList();
+                                      showToast(`پروژه «${p.name}» حذف شد.`);
                                     }
-                                    await fetchProjectList();
-                                    showToast(`پروژه «${p.name}» حذف شد.`);
-                                  }
-                                } catch {}
-                              }
-                            }}
-                          >
-                            🗑️
-                          </button>
+                                  } catch {}
+                                }
+                              }}
+                            >
+                              🗑️
+                            </button>
+                          </div>
                         </div>
                         <div className="batch-project-card-meta">
                           <span>📚 {p.totalChapters ?? 0} چپتر</span>
                           {isSelected && <span style={{color: '#00ffcc', fontWeight: 'bold'}}>• فعال ★</span>}
-                        </div>
-                        <div style={{marginTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
-                          <button
-                            type="button"
-                            className="batch-btn-compact primary"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onActiveProjectChange?.(p.id);
-                              setPrepStep(2);
-                            }}
-                          >
-                            انتخاب پروژه ←
-                          </button>
                         </div>
                       </div>
                     );
@@ -3296,11 +3346,6 @@ export function BatchPanel({
 
                   <div style={{display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '0.88rem', color: '#e2e8f0'}}>
                     <div>
-                      <strong style={{color: '#94a3b8'}}>تعداد چپترها:</strong>{' '}
-                      <span>{infoModalProject.totalChapters ?? 0} چپتر</span>
-                    </div>
-
-                    <div>
                       <strong style={{color: '#94a3b8'}}>مسیر فیزیکی فولدر در کامپیوتر:</strong>
                       <div style={{
                         background: '#070d19',
@@ -3323,15 +3368,13 @@ export function BatchPanel({
                       <button
                         type="button"
                         className="batch-btn-compact primary"
-                        onClick={async () => {
+                        disabled={folderPathCopied}
+                        onClick={() => {
                           const target = infoModalProject.storagePath || infoModalProject.sourcePath || '';
-                          if (target && navigator.clipboard) {
-                            await navigator.clipboard.writeText(target);
-                            showToast('آدرس فولدر با موفقیت کپی شد ✓');
-                          }
+                          void copyFolderPath(target);
                         }}
                       >
-                        📋 کپی آدرس فولدر
+                        {folderPathCopied ? 'کپی شد' : '📋 کپی آدرس فولدر'}
                       </button>
                       <button
                         type="button"
@@ -3569,15 +3612,13 @@ export function BatchPanel({
                   <button
                     type="button"
                     className="batch-btn-compact ghost"
-                    onClick={async () => {
+                    disabled={folderPathCopied}
+                    onClick={() => {
                       const target = activeProjectMeta?.storagePath || activeProjectMeta?.sourcePath || '';
-                      if (target && navigator.clipboard) {
-                        await navigator.clipboard.writeText(target);
-                        showToast('آدرس پروژه در کلیپ‌بورد کپی شد ✓');
-                      }
+                      void copyFolderPath(target);
                     }}
                   >
-                    📋 کپی آدرس فولدر
+                    {folderPathCopied ? 'کپی شد' : '📋 کپی آدرس فولدر'}
                   </button>
                   <button
                     type="button"

@@ -825,13 +825,13 @@ class ProjectManager:
     def delete_chapter(self, project_id: str, chapter_id: str) -> bool:
         ch_path = self._get_chapter_path(project_id, chapter_id)
         ch_data = self.get_chapter(project_id, chapter_id)
+        jids: set[str] = set()
         if ch_data:
             jids = {
-                p.get("jobId")
+                str(p.get("jobId"))
                 for p in (ch_data.get("pages") or []) + (ch_data.get("outFiles") or [])
                 if isinstance(p, dict) and p.get("jobId")
             }
-            self._cleanup_jobs_for_ids(jids)
         if ch_path.exists():
             try:
                 ch_path.unlink()
@@ -851,6 +851,22 @@ class ProjectManager:
                 manifest["activeChapterId"] = chapters[0]["id"] if chapters else None
             manifest["updatedAt"] = datetime.now(timezone.utc).isoformat()
             self._atomic_write_json(manifest_path, manifest)
+
+            # Only remove job directories that are not still referenced by any remaining chapter.
+            if jids:
+                referenced_jids: set[str] = set()
+                for rem in chapters:
+                    rem_id = rem.get("id")
+                    if not rem_id:
+                        continue
+                    rem_data = self.get_chapter(project_id, rem_id)
+                    if rem_data:
+                        referenced_jids.update(
+                            str(p.get("jobId"))
+                            for p in (rem_data.get("pages") or []) + (rem_data.get("outFiles") or [])
+                            if isinstance(p, dict) and p.get("jobId")
+                        )
+                self._cleanup_jobs_for_ids(jids - referenced_jids)
 
             # Remove the chapter's on-disk en/ and fa/ folders (with their images)
             # so a deleted chapter is not resurrected by the next sync.

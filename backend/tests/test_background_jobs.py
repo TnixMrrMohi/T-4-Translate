@@ -241,3 +241,23 @@ def test_tree_rss_mb_excludes_webview2_children(monkeypatch):
     )
     monkeypatch.setattr(psutil, "Process", lambda: fake_parent)
     assert round(execution.tree_rss_mb(), 1) == 590.0
+
+
+def test_delete_chapter_keeps_jobs_referenced_by_other_chapters(tmp_path):
+    pm = ProjectManager(data_dir=tmp_path)
+    proj = pm.create_project("TestManhwa")
+    pid = proj["id"]
+    c1 = pm.create_chapter(pid, name="ch1", chapter_number=1)
+    c2 = pm.create_chapter(pid, name="ch2", chapter_number=2)
+
+    shared_job = tmp_path / "jobs" / "job_shared"
+    exclusive_job = tmp_path / "jobs" / "job_only_c1"
+    shared_job.mkdir(parents=True)
+    exclusive_job.mkdir(parents=True)
+
+    pm.save_chapter_state(pid, c1["id"], {"pages": [{"jobId": "job_shared"}, {"jobId": "job_only_c1"}]})
+    pm.save_chapter_state(pid, c2["id"], {"pages": [{"jobId": "job_shared"}]})
+
+    assert pm.delete_chapter(pid, c1["id"]) is True
+    assert shared_job.is_dir()
+    assert not exclusive_job.exists()
