@@ -1609,6 +1609,23 @@ def _chapter_zip_filename(ch: dict) -> str:
     return "Chapter 1.zip"
 
 
+def _write_manual_clean_meta(workspace: Path, job_id: str) -> None:
+    if not (workspace / "translations.json").is_file():
+        return
+    try:
+        translation = read_translation(job_id)
+        stamp = {
+            "sourceRevision": translation["sourceRevision"],
+            "translations": translation["translations"],
+            "manual": True,
+            "areas": area_overrides.digest(workspace),
+            "geometry": ocr_geometry.digest(workspace),
+        }
+        (workspace / "clean-meta.json").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 @app.post("/api/jobs/{job_id}/manual-clean")
 def manual_clean(job_id: str, body: ManualCleanInput):
     """پاک‌سازی و ترمیم دستی با قلم‌مو یا کادر انتخابی روی تصویر."""
@@ -1694,14 +1711,7 @@ def _manual_clean_impl(job_id: str, body: ManualCleanInput):
                 out_img.save(workspace / "clean.png.tmp", format="PNG")
                 os.replace(workspace / "clean.png.tmp", workspace / "clean.png")
 
-                if (workspace / "translations.json").is_file():
-                    try:
-                        translation = read_translation(job_id)
-                        stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"],
-                                 "manual": True, "areas": area_overrides.digest(workspace)}
-                        (workspace / "clean-meta.json").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
-                    except Exception:
-                        pass
+                _write_manual_clean_meta(workspace, job_id)
 
                 _drop_render(workspace)
                 try:
@@ -1773,14 +1783,7 @@ def _manual_clean_impl(job_id: str, body: ManualCleanInput):
     out_img.save(workspace / "clean.png.tmp", format="PNG")
     os.replace(workspace / "clean.png.tmp", workspace / "clean.png")
 
-    if (workspace / "translations.json").is_file():
-        try:
-            translation = read_translation(job_id)
-            stamp = {"sourceRevision": translation["sourceRevision"], "translations": translation["translations"],
-                     "manual": True, "areas": area_overrides.digest(workspace)}
-            (workspace / "clean-meta.json").write_text(json.dumps(stamp, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+    _write_manual_clean_meta(workspace, job_id)
 
     _drop_render(workspace)
     try:
@@ -1933,18 +1936,7 @@ def _manual_text_impl(job_id: str, body: ManualTextInput):
     img_rgb.save(workspace / "clean.png.tmp", format="PNG")
     os.replace(workspace / "clean.png.tmp", workspace / "clean.png")
 
-    if (workspace / "translations.json").is_file():
-        try:
-            translation = read_translation(job_id)
-            meta = {
-                "sourceRevision": translation["sourceRevision"],
-                "translations": translation["translations"],
-                "manual": True,
-                "areas": area_overrides.digest(workspace),
-            }
-            (workspace / "clean-meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+    _write_manual_clean_meta(workspace, job_id)
 
     _drop_render(workspace)
     try:

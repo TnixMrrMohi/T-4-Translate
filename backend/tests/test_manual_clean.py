@@ -187,3 +187,33 @@ def test_manual_text_undo(tmp_path, monkeypatch):
     undo_res = client.post(f'/api/jobs/{job_id}/manual-clean/undo')
     assert undo_res.status_code == 200
     assert undo_res.json()['ok'] is True
+
+
+def test_manual_clean_preserves_geometry_digest_for_rerender(tmp_path, monkeypatch):
+    import json
+    from app import main, ocr_geometry
+
+    client = _client(tmp_path, monkeypatch)
+    job_id = _create_job(client)
+    ws = main.workspace_for(job_id)
+
+    (ws / 'translations.json').write_text(
+        json.dumps({'sourceRevision': 'rev1', 'promo': 'replace', 'text': '[1] سلام'}),
+        encoding='utf-8',
+    )
+    (ws / 'ocr.json').write_text(
+        json.dumps({'revision': 'rev1', 'lines': [{'id': 1, 'bbox': [10, 10, 50, 30], 'text': 'hi'}]}),
+        encoding='utf-8',
+    )
+    (ws / 'ocr-overrides.json').write_text(
+        json.dumps({'lines': {'1': [12, 12, 52, 32]}}),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(main, 'read_translation', lambda jid: {'sourceRevision': 'rev1', 'translations': {'1': 'سلام'}, 'stale': False})
+
+    res = client.post(f'/api/jobs/{job_id}/manual-clean', json={
+        'boxes': [[10, 10, 80, 40]],
+        'view_size': [200, 200],
+    })
+    assert res.status_code == 200
+    assert main._clean_stamp_matches(ws, {'sourceRevision': 'rev1', 'translations': {'1': 'سلام'}}) is True
